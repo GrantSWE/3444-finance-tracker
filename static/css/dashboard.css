@@ -148,6 +148,28 @@
 .budget-meta { margin-top: 8px; display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 0.78rem; font-weight: 700; }
 .budget-message { margin: 0; padding: 18px; border: 1px dashed #c9d8d0; border-radius: 8px; color: var(--muted); background: var(--wash); font-size: 0.9rem; line-height: 1.6; }
 
+.goals-panel { margin-top: 16px; }
+.goals-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.goal-card { padding: 18px; border: 1px solid var(--line); border-radius: 8px; background: var(--wash); }
+.goal-card--completed { border-color: rgba(31, 138, 97, 0.35); }
+.goal-card--overdue { border-color: rgba(214, 69, 69, 0.35); }
+.goal-card-header, .goal-amounts, .goal-details { display: flex; justify-content: space-between; gap: 12px; }
+.goal-card-header strong { display: block; font-size: 1.05rem; }
+.goal-card-header span, .goal-details, .goal-amounts { color: var(--muted); font-size: 0.78rem; font-weight: 700; }
+.goal-status { color: var(--green-dark); }
+.goal-card--overdue .goal-status { color: var(--red); }
+.goal-amounts { margin-top: 18px; color: var(--ink); font-size: 0.9rem; }
+.goal-progress { margin-top: 12px; }
+.goal-progress .progress-track span { background: var(--green); }
+.goal-card--overdue .goal-progress .progress-track span { background: var(--red); }
+.milestones { position: relative; height: 16px; margin-top: 6px; color: var(--muted); font-size: 0.68rem; font-weight: 800; }
+.milestones span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.milestones span:last-child { transform: translateX(-100%); }
+.milestones span.is-achieved { color: var(--green-dark); }
+.goal-details { margin-top: 14px; }
+.goal-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 16px; }
+.goal-message { grid-column: 1 / -1; margin: 0; padding: 18px; border: 1px dashed #c9d8d0; border-radius: 8px; color: var(--muted); background: var(--wash); }
+
 .budget-label {
   margin-bottom: 10px;
   display: flex;
@@ -520,6 +542,8 @@
   .stats-grid {
     grid-template-columns: 1fr;
   }
+
+  .goals-list { grid-template-columns: 1fr; }
 
   .panel-header,
   .budget-label,

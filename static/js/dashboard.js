@@ -8,6 +8,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const transactionsUrl = dashboard.dataset.transactionsUrl;
   const budgetsUrl = dashboard.dataset.budgetsUrl;
   const budgetSummaryUrl = dashboard.dataset.budgetSummaryUrl;
+  const goalsUrl = "/api/savings-goals";
   const loginUrl = dashboard.dataset.loginUrl;
   const status = document.querySelector("#dashboard-status");
   const transactionsBody = document.querySelector("#transactions-body");
@@ -26,6 +27,15 @@ document.addEventListener("DOMContentLoaded", () => {
   const budgetForm = document.querySelector("#budget-form");
   const budgetList = document.querySelector("#budget-list");
   const budgetMessage = document.querySelector("#budget-message");
+  const goalsList = document.querySelector("#goals-list");
+  const goalMessage = document.querySelector("#goal-message");
+  const goalDialog = document.querySelector("#goal-dialog");
+  const goalForm = document.querySelector("#goal-form");
+  const contributionDialog = document.querySelector("#contribution-dialog");
+  const contributionForm = document.querySelector("#contribution-form");
+  let goals = [];
+  let editingGoalId = null;
+  let contributionGoalId = null;
 
   const currencyFormatter = new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -231,6 +241,37 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (error) { budgetMessage.textContent = error.message; }
   };
 
+  const renderGoals = () => {
+    goalsList.replaceChildren();
+    if (!goals.length) { const empty = document.createElement("p"); empty.className = "goal-message"; empty.textContent = "No savings goals yet. Add a goal to start tracking progress."; goalsList.append(empty); return; }
+    goals.forEach((goal) => {
+      const card = document.createElement("article"); card.className = `goal-card goal-card--${goal.status}`;
+      const progress = Math.min(Math.max(Number(goal.progress_percentage) || 0, 0), 100);
+      card.innerHTML = `<div class="goal-card-header"><div><strong></strong><span></span></div><span class="goal-status"></span></div><div class="goal-amounts"><span></span><span></span></div><div class="goal-progress"><div class="progress-track"><span style="width:${progress}%"></span></div><div class="milestones"><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div></div><div class="goal-details"><span></span><span></span></div><div class="goal-actions"></div>`;
+      card.querySelector("strong").textContent = goal.goal_name;
+      card.querySelector(".goal-card-header div span").textContent = `Due ${formatDate(goal.target_date)}`;
+      card.querySelector(".goal-status").textContent = goal.status === "completed" ? "Completed" : goal.status === "overdue" ? "Overdue" : `${goal.progress_percentage.toFixed(1)}% complete`;
+      card.querySelector(".goal-amounts span:first-child").textContent = `${formatCurrency(goal.current_amount)} saved`;
+      card.querySelector(".goal-amounts span:last-child").textContent = `of ${formatCurrency(goal.target_amount)}`;
+      card.querySelector(".goal-details span:first-child").textContent = goal.status === "completed" ? "Goal reached" : goal.status === "overdue" ? "Past target date" : `${formatCurrency(goal.remaining_amount)} remaining`;
+      card.querySelector(".goal-details span:last-child").textContent = goal.status === "completed" ? "No future savings needed" : goal.status === "overdue" ? "Target date passed" : `${formatCurrency(goal.required_monthly_savings)}/month recommended`;
+      card.querySelectorAll(".milestones span").forEach((milestone, index) => {
+        const percentage = (index + 1) * 25;
+        milestone.style.left = `${percentage}%`;
+        milestone.classList.toggle("is-achieved", goal.reached_milestone.includes(percentage));
+      });
+      const actions = card.querySelector(".goal-actions");
+      [["Add Contribution", "contribute-goal"], ["Edit", "edit-goal"], ["Delete", "delete-goal"]].forEach(([label, action]) => { const b = document.createElement("button"); b.type = "button"; b.className = `row-action${action === "delete-goal" ? " row-action--delete" : ""}`; b.dataset.action = action; b.dataset.goalId = goal.id; b.textContent = label; actions.append(b); });
+      goalsList.append(card);
+    });
+  };
+
+  const loadGoals = async () => {
+    goalMessage.textContent = "Loading savings goals...";
+    try { const data = await handleApiResponse(await fetch(`${goalsUrl}/milestones`, { headers: { Accept: "application/json" } })); goals = data.milestones; renderGoals(); }
+    catch (error) { goalMessage.textContent = error.message; }
+  };
+
   const loadTransactions = async () => {
     setStatus("Loading your financial activity...");
     try {
@@ -241,6 +282,7 @@ document.addEventListener("DOMContentLoaded", () => {
       transactions = data.transactions;
       renderDashboard();
       await loadBudgets();
+      await loadGoals();
       setStatus("");
     } catch (error) {
       setStatus(error.message, true);
@@ -343,6 +385,30 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelector("#cancel-budget").addEventListener("click", closeBudgetForm);
   budgetList.addEventListener("click", (event) => { const button = event.target.closest("[data-action]"); if (!button) return; const budget = budgets.find((item) => item.id === Number(button.dataset.budgetId)); if (!budget) return; if (button.dataset.action === "edit-budget") openBudgetForm(budget); else if (window.confirm(`Delete “${budget.budget_name}”? This cannot be undone.`)) fetch(`${budgetsUrl}/${budget.id}`, { method: "DELETE", headers: { Accept: "application/json" } }).then(handleApiResponse).then(loadBudgets).catch((error) => { budgetMessage.textContent = error.message; }); });
   budgetForm.addEventListener("submit", async (event) => { event.preventDefault(); const message = document.querySelector("#budget-form-message"); message.hidden = true; const payload = Object.fromEntries(new FormData(budgetForm).entries()); try { const response = await fetch(editingBudgetId ? `${budgetsUrl}/${editingBudgetId}` : budgetsUrl, { method: editingBudgetId ? "PUT" : "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(payload) }); await handleApiResponse(response); closeBudgetForm(); await loadBudgets(); } catch (error) { message.textContent = error.message; message.hidden = false; } });
+
+  const openGoalForm = (goal = null) => {
+    goalForm.reset(); editingGoalId = goal ? goal.id : null;
+    document.querySelector("#goal-dialog-title").textContent = goal ? "Edit Goal" : "Add Goal";
+    document.querySelector("#save-goal").textContent = goal ? "Update Goal" : "Save Goal";
+    if (goal) Object.entries({ goal_name: goal.goal_name, target_amount: goal.target_amount, current_amount: goal.current_amount, target_date: goal.target_date }).forEach(([key, value]) => { goalForm.elements[key].value = value; });
+    goalDialog.showModal();
+  };
+  const closeGoalForm = () => goalDialog.close();
+  const closeContributionForm = () => contributionDialog.close();
+  document.querySelector("#add-goal-button").addEventListener("click", () => openGoalForm());
+  document.querySelector("#close-goal-dialog").addEventListener("click", closeGoalForm);
+  document.querySelector("#cancel-goal").addEventListener("click", closeGoalForm);
+  document.querySelector("#close-contribution-dialog").addEventListener("click", closeContributionForm);
+  document.querySelector("#cancel-contribution").addEventListener("click", closeContributionForm);
+  goalsList.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-action]"); if (!button) return;
+    const goal = goals.find((item) => item.id === Number(button.dataset.goalId)); if (!goal) return;
+    if (button.dataset.action === "edit-goal") openGoalForm(goal);
+    if (button.dataset.action === "contribute-goal") { contributionGoalId = goal.id; contributionForm.reset(); contributionDialog.showModal(); }
+    if (button.dataset.action === "delete-goal" && window.confirm(`Delete “${goal.goal_name}”? This cannot be undone.`)) fetch(`${goalsUrl}/${goal.id}`, { method: "DELETE", headers: { Accept: "application/json" } }).then(handleApiResponse).then(loadGoals).catch((error) => { goalMessage.textContent = error.message; });
+  });
+  goalForm.addEventListener("submit", async (event) => { event.preventDefault(); const message = document.querySelector("#goal-form-message"); message.hidden = true; try { const response = await fetch(editingGoalId ? `${goalsUrl}/${editingGoalId}` : goalsUrl, { method: editingGoalId ? "PUT" : "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(Object.fromEntries(new FormData(goalForm).entries())) }); await handleApiResponse(response); closeGoalForm(); await loadGoals(); } catch (error) { message.textContent = error.message; message.hidden = false; } });
+  contributionForm.addEventListener("submit", async (event) => { event.preventDefault(); const message = document.querySelector("#contribution-form-message"); message.hidden = true; try { const response = await fetch(`${goalsUrl}/${contributionGoalId}/contributions`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(Object.fromEntries(new FormData(contributionForm).entries())) }); await handleApiResponse(response); closeContributionForm(); await loadGoals(); } catch (error) { message.textContent = error.message; message.hidden = false; } });
 
   const deleteTransaction = async (transaction) => {
     const shouldDelete = window.confirm(`Delete “${transaction.title}”? This cannot be undone.`);

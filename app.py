@@ -257,6 +257,58 @@ def calculate_goal_milestones(goal_row):
         "status": status,
     }
 
+def validate_goal_payload(payload, partial=False):
+    if not isinstance(payload, dict):
+        return None, "Request body must contain a JSON object."
+    allowed = {"goal_name", "target_amount", "current_amount", "target_date"}
+    if partial and not allowed.intersection(payload):
+        return None, "Provide at least one savings goal field to update."
+    required = {"goal_name", "target_amount", "target_date"}
+    if not partial:
+        missing = sorted(field for field in required if field not in payload or payload[field] in (None, ""))
+        if missing:
+            return None, f"Missing required fields: {', '.join(missing)}."
+    values = {}
+    if "goal_name" in payload:
+        name = payload["goal_name"]
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+            return None, "goal_name must be a non-empty string of 100 characters or fewer."
+        values["goal_name"] = name.strip()
+    for field in ("target_amount", "current_amount"):
+        if field not in payload:
+            continue
+        try:
+            amount = Decimal(str(payload[field]))
+        except (InvalidOperation, ValueError):
+            return None, f"{field} must be a valid non-negative number."
+        if isinstance(payload[field], bool) or not amount.is_finite() or amount < 0:
+            return None, f"{field} must be a valid non-negative number."
+        if field == "target_amount" and amount == 0:
+            return None, "target_amount must be greater than zero."
+        values[field] = float(amount)
+    if "target_date" in payload:
+        target_date = payload["target_date"]
+        if not isinstance(target_date, str):
+            return None, "target_date must use YYYY-MM-DD format."
+        try:
+            values["target_date"] = date_value.fromisoformat(target_date).isoformat()
+        except ValueError:
+            return None, "target_date must use YYYY-MM-DD format."
+    return values, None
+
+
+def goal_query(database, user_id, goal_id=None):
+    query = """
+        SELECT id, goal_name, target_amount, current_amount, target_date, created_at
+        FROM savings_goals WHERE user_id = ?
+    """
+    params = [user_id]
+    if goal_id is not None:
+        query += " AND id = ?"
+        params.append(goal_id)
+    return database.execute(query, params)
+
+
 def get_budget_window(start_date_str, period):
     """Calculates the current active [window_start, window_end] for a recurring budget."""
     today = date_value.today()
@@ -947,6 +999,88 @@ def delete_transaction(transaction_id):
         return jsonify({"error": "Transaction not found."}), 404
 
     return jsonify({"message": "Transaction deleted successfully."}), 200
+
+@app.route("/api/savings-goals", methods=["GET"])
+@login_required
+def get_savings_goals():
+    goals = [calculate_goal_milestones(row) for row in goal_query(get_db(), session["user_id"]).fetchall()]
+    return jsonify({"goals": goals}), 200
+
+
+@app.route("/api/savings-goals", methods=["POST"])
+@login_required
+def create_savings_goal():
+    values, error = validate_goal_payload(request.get_json(silent=True))
+    if error:
+        return jsonify({"error": error}), 400
+    database = get_db()
+    cursor = database.execute(
+        """INSERT INTO savings_goals (user_id, goal_name, target_amount, current_amount, target_date)
+           VALUES (?, ?, ?, ?, ?)""",
+        (session["user_id"], values["goal_name"], values["target_amount"], values.get("current_amount", 0), values["target_date"]),
+    )
+    database.commit()
+    row = goal_query(database, session["user_id"], cursor.lastrowid).fetchone()
+    return jsonify({"goal": calculate_goal_milestones(row)}), 201
+
+
+@app.route("/api/savings-goals/<int:goal_id>", methods=["PUT"])
+@login_required
+def update_savings_goal(goal_id):
+    database = get_db()
+    existing = goal_query(database, session["user_id"], goal_id).fetchone()
+    if not existing:
+        return jsonify({"error": "Savings goal not found."}), 404
+    values, error = validate_goal_payload(request.get_json(silent=True), partial=True)
+    if error:
+        return jsonify({"error": error}), 400
+    database.execute(
+        """UPDATE savings_goals SET goal_name = ?, target_amount = ?, current_amount = ?, target_date = ?
+           WHERE id = ? AND user_id = ?""",
+        (values.get("goal_name", existing["goal_name"]), values.get("target_amount", existing["target_amount"]),
+         values.get("current_amount", existing["current_amount"]), values.get("target_date", existing["target_date"]),
+         goal_id, session["user_id"]),
+    )
+    database.commit()
+    row = goal_query(database, session["user_id"], goal_id).fetchone()
+    return jsonify({"goal": calculate_goal_milestones(row)}), 200
+
+
+@app.route("/api/savings-goals/<int:goal_id>", methods=["DELETE"])
+@login_required
+def delete_savings_goal(goal_id):
+    database = get_db()
+    cursor = database.execute("DELETE FROM savings_goals WHERE id = ? AND user_id = ?", (goal_id, session["user_id"]))
+    database.commit()
+    if cursor.rowcount == 0:
+        return jsonify({"error": "Savings goal not found."}), 404
+    return jsonify({"message": "Savings goal deleted successfully."}), 200
+
+
+@app.route("/api/savings-goals/<int:goal_id>/contributions", methods=["POST"])
+@login_required
+def contribute_to_savings_goal(goal_id):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or "amount" not in payload:
+        return jsonify({"error": "amount is required."}), 400
+    try:
+        amount = Decimal(str(payload["amount"]))
+    except (InvalidOperation, ValueError):
+        return jsonify({"error": "amount must be a positive number."}), 400
+    if isinstance(payload["amount"], bool) or not amount.is_finite() or amount <= 0:
+        return jsonify({"error": "amount must be a positive number."}), 400
+    database = get_db()
+    goal = goal_query(database, session["user_id"], goal_id).fetchone()
+    if not goal:
+        return jsonify({"error": "Savings goal not found."}), 404
+    database.execute(
+        "UPDATE savings_goals SET current_amount = current_amount + ? WHERE id = ? AND user_id = ?",
+        (float(amount), goal_id, session["user_id"]),
+    )
+    database.commit()
+    updated = goal_query(database, session["user_id"], goal_id).fetchone()
+    return jsonify({"goal": calculate_goal_milestones(updated)}), 200
+
 
 @app.route("/api/savings-goals/milestones", methods=["GET"])
 @require_role("admin", "parent", "standard", "child", permission_flag = "can_view")
