@@ -56,8 +56,42 @@ def close_db(error):
 
 def init_db():
     database = get_db()
-    with open(app.config["SCHEMA_PATH"], encoding="utf-8") as schema_file:
-        database.executescript(schema_file.read())
+    try:
+        # Bring forward columns needed by schema indexes before replaying the
+        # authoritative schema. Older releases did not have account_id on
+        # transactions, and SQLite cannot conditionally create an index on it.
+        transaction_columns = {
+            row[1]
+            for row in database.execute("PRAGMA table_info(transactions)").fetchall()
+        }
+        if transaction_columns and "account_id" not in transaction_columns:
+            database.execute("ALTER TABLE transactions ADD COLUMN account_id INTEGER")
+        with open(app.config["SCHEMA_PATH"], encoding="utf-8") as schema_file:
+            database.executescript(schema_file.read())
+
+        version = database.execute("PRAGMA user_version").fetchone()[0]
+        if version < 1:
+            columns = {
+                row[1]
+                for row in database.execute("PRAGMA table_info(users)").fetchall()
+            }
+            if "role" not in columns:
+                database.execute(
+                    """
+                    ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'standard'
+                    CHECK (role IN ('admin', 'parent', 'standard', 'child'))
+                    """
+                )
+            # The column default supplies the role for legacy rows. This update is
+            # intentionally limited to NULLs so assigned roles are never changed.
+            database.execute(
+                "UPDATE users SET role = 'standard' WHERE role IS NULL"
+            )
+            database.execute("PRAGMA user_version = 1")
+        database.commit()
+    except (OSError, sqlite3.DatabaseError) as error:
+        database.rollback()
+        raise RuntimeError(f"Database initialization/migration failed: {error}") from error
 
 
 def login_required(view):
@@ -260,7 +294,72 @@ def get_budget_window(start_date_str, period):
         else:
             window_end = date_value(today.year, today.month + 1, 1) - timedelta(days=1)
 
+    # Calendar periods are anchored to the current calendar boundary, while the
+    # configured start date always remains the earliest eligible transaction.
+    window_start = max(window_start, anchor)
     return window_start, window_end
+
+
+BUDGET_PERIODS = {"weekly", "biweekly", "monthly", "quarterly", "yearly"}
+
+
+def validate_budget_payload(payload, partial=False):
+    if not isinstance(payload, dict):
+        return None, "Request body must contain a JSON object."
+    allowed = {"budget_name", "category", "amount", "period", "start_date"}
+    if partial and not allowed.intersection(payload):
+        return None, "Provide at least one budget field to update."
+    required = {"budget_name", "category", "amount", "period", "start_date"}
+    if not partial:
+        missing = sorted(field for field in required if field not in payload or payload[field] in (None, ""))
+        if missing:
+            return None, f"Missing required fields: {', '.join(missing)}."
+
+    values = {}
+    if "budget_name" in payload:
+        name = payload["budget_name"]
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+            return None, "budget_name must be a non-empty string of 100 characters or fewer."
+        values["budget_name"] = name.strip()
+    if "category" in payload:
+        category = payload["category"]
+        if not isinstance(category, str) or not category.strip() or len(category.strip()) > 60:
+            return None, "category must be a valid expense category."
+        values["category"] = category.strip()
+    if "amount" in payload:
+        try:
+            amount = Decimal(str(payload["amount"]))
+        except (InvalidOperation, ValueError):
+            return None, "amount must be a positive number."
+        if isinstance(payload["amount"], bool) or not amount.is_finite() or amount <= 0:
+            return None, "amount must be a positive number."
+        values["amount"] = float(amount)
+    if "period" in payload:
+        period = payload["period"]
+        if not isinstance(period, str) or period.strip().lower() not in BUDGET_PERIODS:
+            return None, "period must be weekly, biweekly, monthly, quarterly, or yearly."
+        values["period"] = period.strip().lower()
+    if "start_date" in payload:
+        start_date = payload["start_date"]
+        if not isinstance(start_date, str):
+            return None, "start_date must use YYYY-MM-DD format."
+        try:
+            values["start_date"] = date_value.fromisoformat(start_date).isoformat()
+        except ValueError:
+            return None, "start_date must use YYYY-MM-DD format."
+    return values, None
+
+
+def budget_to_dict(row):
+    return {
+        "id": row["id"],
+        "budget_name": row["budget_name"],
+        "category": row["category_name"],
+        "amount": float(row["amount"]),
+        "period": row["period"],
+        "start_date": row["start_date"],
+        "created_at": row["created_at"],
+    }
 
 
 def validate_password(password):
@@ -758,7 +857,7 @@ def get_transactions():
 
     category = request.args.get("category", "").strip()
     if category:
-        query += " AND type = ?"
+        query += " AND category = ?"
         params.append(category)
 
     tx_type = request.args.get("type", "").strip().lower()
@@ -879,6 +978,95 @@ def get_savings_milestones():
         },
         "milestones": goals_data,
     }), 200
+
+def budget_query(database, user_id, budget_id=None):
+    query = """
+        SELECT b.id, b.budget_name, b.amount, b.period, b.start_date, b.created_at,
+               c.category_name
+        FROM budgets b
+        LEFT JOIN categories c ON b.category_id = c.id
+        WHERE b.user_id = ?
+    """
+    params = [user_id]
+    if budget_id is not None:
+        query += " AND b.id = ?"
+        params.append(budget_id)
+    return database.execute(query, params)
+
+
+def resolve_budget_category(database, category_name):
+    return database.execute(
+        "SELECT id, category_name FROM categories WHERE category_name = ? AND category_type = 'expense'",
+        (category_name,),
+    ).fetchone()
+
+
+@app.route("/api/budgets", methods=["GET"])
+@login_required
+def get_budgets():
+    rows = budget_query(get_db(), session["user_id"]).fetchall()
+    return jsonify({"budgets": [budget_to_dict(row) for row in rows]}), 200
+
+
+@app.route("/api/budgets", methods=["POST"])
+@login_required
+def create_budget():
+    values, validation_error = validate_budget_payload(request.get_json(silent=True))
+    if validation_error:
+        return jsonify({"error": validation_error}), 400
+    database = get_db()
+    category = resolve_budget_category(database, values["category"])
+    if not category:
+        return jsonify({"error": "category must be an existing expense category."}), 400
+    cursor = database.execute(
+        """INSERT INTO budgets (user_id, category_id, budget_name, amount, period, start_date)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (session["user_id"], category["id"], values["budget_name"], values["amount"], values["period"], values["start_date"]),
+    )
+    database.commit()
+    row = budget_query(database, session["user_id"], cursor.lastrowid).fetchone()
+    return jsonify({"budget": budget_to_dict(row)}), 201
+
+
+@app.route("/api/budgets/<int:budget_id>", methods=["PUT"])
+@login_required
+def update_budget(budget_id):
+    database = get_db()
+    existing = budget_query(database, session["user_id"], budget_id).fetchone()
+    if not existing:
+        return jsonify({"error": "Budget not found."}), 404
+    values, validation_error = validate_budget_payload(request.get_json(silent=True), partial=True)
+    if validation_error:
+        return jsonify({"error": validation_error}), 400
+    category_name = values.get("category", existing["category_name"])
+    category = resolve_budget_category(database, category_name)
+    if not category:
+        return jsonify({"error": "category must be an existing expense category."}), 400
+    database.execute(
+        """UPDATE budgets SET category_id = ?, budget_name = ?, amount = ?, period = ?, start_date = ?
+           WHERE id = ? AND user_id = ?""",
+        (category["id"], values.get("budget_name", existing["budget_name"]),
+         values.get("amount", existing["amount"]), values.get("period", existing["period"]),
+         values.get("start_date", existing["start_date"]), budget_id, session["user_id"]),
+    )
+    database.commit()
+    row = budget_query(database, session["user_id"], budget_id).fetchone()
+    return jsonify({"budget": budget_to_dict(row)}), 200
+
+
+@app.route("/api/budgets/<int:budget_id>", methods=["DELETE"])
+@login_required
+def delete_budget(budget_id):
+    database = get_db()
+    cursor = database.execute(
+        "DELETE FROM budgets WHERE id = ? AND user_id = ?",
+        (budget_id, session["user_id"]),
+    )
+    database.commit()
+    if cursor.rowcount == 0:
+        return jsonify({"error": "Budget not found."}), 404
+    return jsonify({"message": "Budget deleted successfully."}), 200
+
 
 @app.route("/api/budgets/summary", methods=["GET"])
 @require_role("admin", "parent", "standard", "child", permission_flag="can_view")

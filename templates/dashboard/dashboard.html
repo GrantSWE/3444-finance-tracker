@@ -12,6 +12,8 @@ Dashboard | Finance Tracker
 
 <section class="dashboard-shell" id="dashboard"
     data-transactions-url="{{ url_for('get_transactions') }}"
+    data-budgets-url="{{ url_for('get_budgets') }}"
+    data-budget-summary-url="{{ url_for('get_budget_calculations') }}"
     data-login-url="{{ url_for('login') }}">
 
     <div class="dashboard-title">
@@ -60,22 +62,11 @@ Dashboard | Finance Tracker
         <section class="panel" aria-labelledby="budget-heading">
             <div class="panel-header">
                 <h2 id="budget-heading">Budget Progress</h2>
-                <span class="future-badge">Future feature</span>
+                <button class="button button-secondary" id="add-budget-button" type="button">Add Budget</button>
             </div>
 
-            <div class="budget-list budget-placeholder">
-                <div class="budget-row" aria-hidden="true">
-                    <div class="budget-label">
-                        <strong>Monthly category budgets</strong>
-                        <span>Not configured</span>
-                    </div>
-                    <div class="progress-track"><span></span></div>
-                </div>
-
-                <p>
-                    Budget tracking will appear here after budget API support is added.
-                    No sample budget values are being shown.
-                </p>
+            <div class="budget-list" id="budget-list">
+                <p class="budget-message" id="budget-message">Loading budgets...</p>
             </div>
         </section>
 
@@ -216,6 +207,26 @@ Dashboard | Finance Tracker
             <button class="button button-primary" id="save-transaction" type="submit">Save Transaction</button>
         </div>
 
+    </form>
+</dialog>
+
+<dialog class="transaction-dialog" id="budget-dialog" aria-labelledby="budget-dialog-title">
+    <form class="transaction-form" id="budget-form">
+        <div class="dialog-header">
+            <div><span class="eyebrow">Budget details</span><h2 id="budget-dialog-title">Add Budget</h2></div>
+            <button class="dialog-close" id="close-budget-dialog" type="button" aria-label="Close form">&times;</button>
+        </div>
+        <div class="form-message" id="budget-form-message" role="alert" hidden></div>
+        <div class="transaction-form-grid">
+            <div class="form-field form-field--wide"><label for="budget-name">Name</label><input id="budget-name" name="budget_name" maxlength="100" required placeholder="Food budget"></div>
+            <div class="form-field"><label for="budget-category">Category</label><select id="budget-category" name="category" required>
+                <option>Food</option><option>Housing</option><option>Transportation</option><option>Utilities</option><option>Healthcare</option><option>Entertainment</option><option>Shopping</option><option>Other Expense</option>
+            </select></div>
+            <div class="form-field"><label for="budget-amount">Amount</label><input id="budget-amount" name="amount" type="number" min="0.01" step="0.01" required></div>
+            <div class="form-field"><label for="budget-period">Period</label><select id="budget-period" name="period" required><option value="weekly">Weekly</option><option value="biweekly">Biweekly</option><option value="monthly" selected>Monthly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select></div>
+            <div class="form-field"><label for="budget-start-date">Start date</label><input id="budget-start-date" name="start_date" type="date" required></div>
+        </div>
+        <div class="dialog-actions"><button class="button button-secondary" id="cancel-budget" type="button">Cancel</button><button class="button button-primary" id="save-budget" type="submit">Save Budget</button></div>
     </form>
 </dialog>
 

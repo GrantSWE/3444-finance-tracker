@@ -132,11 +132,21 @@
   text-transform: uppercase;
 }
 
-/* BUDGET PLACEHOLDER */
+/* BUDGET PROGRESS */
 .budget-list {
   display: grid;
   gap: 20px;
 }
+
+.budget-row { padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.budget-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.budget-row--over .progress-track span { background: var(--red); }
+.budget-label > div { min-width: 0; }
+.budget-label strong { display: block; }
+.budget-label span { color: var(--muted); font-size: 0.78rem; font-weight: 700; }
+.budget-actions { display: inline-flex; gap: 6px; }
+.budget-meta { margin-top: 8px; display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 0.78rem; font-weight: 700; }
+.budget-message { margin: 0; padding: 18px; border: 1px dashed #c9d8d0; border-radius: 8px; color: var(--muted); background: var(--wash); font-size: 0.9rem; line-height: 1.6; }
 
 .budget-label {
   margin-bottom: 10px;
@@ -165,17 +175,6 @@
   display: block;
   border-radius: inherit;
   background: #c8d7cf;
-}
-
-.budget-placeholder > p {
-  margin: 0;
-  padding: 18px;
-  border: 1px dashed #c9d8d0;
-  border-radius: 8px;
-  color: var(--muted);
-  background: var(--wash);
-  font-size: 0.9rem;
-  line-height: 1.6;
 }
 
 /* SPENDING CHART */

@@ -6,6 +6,8 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   const transactionsUrl = dashboard.dataset.transactionsUrl;
+  const budgetsUrl = dashboard.dataset.budgetsUrl;
+  const budgetSummaryUrl = dashboard.dataset.budgetSummaryUrl;
   const loginUrl = dashboard.dataset.loginUrl;
   const status = document.querySelector("#dashboard-status");
   const transactionsBody = document.querySelector("#transactions-body");
@@ -18,6 +20,12 @@ document.addEventListener("DOMContentLoaded", () => {
   const saveButton = document.querySelector("#save-transaction");
   let transactions = [];
   let editingTransactionId = null;
+  let budgets = [];
+  let editingBudgetId = null;
+  const budgetDialog = document.querySelector("#budget-dialog");
+  const budgetForm = document.querySelector("#budget-form");
+  const budgetList = document.querySelector("#budget-list");
+  const budgetMessage = document.querySelector("#budget-message");
 
   const currencyFormatter = new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -188,6 +196,41 @@ document.addEventListener("DOMContentLoaded", () => {
     renderTransactions();
   };
 
+  const renderBudgets = (summary) => {
+    budgetList.replaceChildren();
+    if (!summary.budgets.length) {
+      const message = document.createElement("p");
+      message.className = "budget-message";
+      message.textContent = "No budgets yet. Add a budget to start tracking spending.";
+      budgetList.append(message);
+      return;
+    }
+    summary.budgets.forEach((budget) => {
+      const row = document.createElement("article");
+      row.className = `budget-row${budget.is_over_budget ? " budget-row--over" : ""}`;
+      const percent = Math.max(0, Number(budget.utilization_percentage) || 0);
+      const progress = Math.min(percent, 100);
+      row.innerHTML = `<div class="budget-label"><div><strong></strong><span></span></div><span class="budget-actions"></span></div><div class="progress-track"><span style="width:${progress}%"></span></div><div class="budget-meta"><span></span><span></span></div>`;
+      row.querySelector("strong").textContent = budget.budget_name;
+      row.querySelector(".budget-label span").textContent = `${budget.category} · ${budget.period}`;
+      row.querySelector(".budget-meta span:first-child").textContent = `${formatCurrency(budget.spent_amount)} of ${formatCurrency(budget.limit_amount)} used`;
+      row.querySelector(".budget-meta span:last-child").textContent = budget.is_over_budget ? `Over by ${formatCurrency(Math.abs(budget.remaining_amount))}` : `${formatCurrency(budget.remaining_amount)} remaining`;
+      const actions = row.querySelector(".budget-actions");
+      [ ["Edit", "edit-budget"], ["Delete", "delete-budget"] ].forEach(([label, action]) => {
+        const button = document.createElement("button"); button.type = "button"; button.className = `row-action${action === "delete-budget" ? " row-action--delete" : ""}`; button.dataset.action = action; button.dataset.budgetId = budget.id; button.textContent = label; actions.append(button);
+      });
+      budgetList.append(row);
+    });
+  };
+
+  const loadBudgets = async () => {
+    budgetMessage.textContent = "Loading budgets...";
+    try {
+      const response = await fetch(budgetSummaryUrl, { headers: { Accept: "application/json" } });
+      const data = await handleApiResponse(response); budgets = data.budgets; renderBudgets(data);
+    } catch (error) { budgetMessage.textContent = error.message; }
+  };
+
   const loadTransactions = async () => {
     setStatus("Loading your financial activity...");
     try {
@@ -197,6 +240,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const data = await handleApiResponse(response);
       transactions = data.transactions;
       renderDashboard();
+      await loadBudgets();
       setStatus("");
     } catch (error) {
       setStatus(error.message, true);
@@ -284,6 +328,21 @@ document.addEventListener("DOMContentLoaded", () => {
       saveButton.textContent = editingTransactionId ? "Update Transaction" : "Save Transaction";
     }
   };
+
+  const openBudgetForm = (budget = null) => {
+    budgetForm.reset(); editingBudgetId = budget ? budget.id : null;
+    document.querySelector("#budget-dialog-title").textContent = budget ? "Edit Budget" : "Add Budget";
+    document.querySelector("#save-budget").textContent = budget ? "Update Budget" : "Save Budget";
+    if (budget) Object.entries({ budget_name: budget.budget_name, category: budget.category, amount: budget.amount, period: budget.period, start_date: budget.start_date }).forEach(([key, value]) => { budgetForm.elements[key].value = value; });
+    else { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); budgetForm.elements.start_date.value = d.toISOString().slice(0, 10); }
+    budgetDialog.showModal();
+  };
+  const closeBudgetForm = () => budgetDialog.close();
+  document.querySelector("#add-budget-button").addEventListener("click", () => openBudgetForm());
+  document.querySelector("#close-budget-dialog").addEventListener("click", closeBudgetForm);
+  document.querySelector("#cancel-budget").addEventListener("click", closeBudgetForm);
+  budgetList.addEventListener("click", (event) => { const button = event.target.closest("[data-action]"); if (!button) return; const budget = budgets.find((item) => item.id === Number(button.dataset.budgetId)); if (!budget) return; if (button.dataset.action === "edit-budget") openBudgetForm(budget); else if (window.confirm(`Delete “${budget.budget_name}”? This cannot be undone.`)) fetch(`${budgetsUrl}/${budget.id}`, { method: "DELETE", headers: { Accept: "application/json" } }).then(handleApiResponse).then(loadBudgets).catch((error) => { budgetMessage.textContent = error.message; }); });
+  budgetForm.addEventListener("submit", async (event) => { event.preventDefault(); const message = document.querySelector("#budget-form-message"); message.hidden = true; const payload = Object.fromEntries(new FormData(budgetForm).entries()); try { const response = await fetch(editingBudgetId ? `${budgetsUrl}/${editingBudgetId}` : budgetsUrl, { method: editingBudgetId ? "PUT" : "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(payload) }); await handleApiResponse(response); closeBudgetForm(); await loadBudgets(); } catch (error) { message.textContent = error.message; message.hidden = false; } });
 
   const deleteTransaction = async (transaction) => {
     const shouldDelete = window.confirm(`Delete “${transaction.title}”? This cannot be undone.`);
