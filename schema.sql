@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'standard'
+        CHECK (role in('admin', 'parent', 'standard', 'child')),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

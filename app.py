@@ -73,6 +73,195 @@ def login_required(view):
 
     return decorated_function
 
+def require_role(*allowed_roles, permission_flag=None):
+    def decorator(view):
+        @wraps(view)
+        @login_required
+        def wrapped_view(*args, **kwargs):
+            database = get_db()
+            user = database.execute(
+                "SELECT id, role FROM users WHERE id = ?",
+                (session["user_id"],),
+            ).fetchone()
+            if not user:
+                session.clear()
+                return jsonify({"error": "Authentication required."}), 401
+            g.current_user_role = user["role"]
+            if user["role"] not in allowed_roles:
+                return jsonify({
+                    "error": f"Forbidden: requires one of roles {list(allowed_roles)}."
+                }), 403
+
+            target_parent_id = request.args.get("parent_id", type=int)
+            if not target_parent_id and request.is_json:
+                payload = request.get_json(silent=True) or {}
+                target_parent_id = payload.get("parent_id")
+            if target_parent_id and target_parent_id != user["id"]:
+                if user["role"] == "admin":
+                    g.effective_user_id = target_parent_id
+                    return view(*args, **kwargs)
+
+                if not permission_flag:
+                    return jsonify({"error": "Forbidden: cross-account access denied."}), 403
+
+                valid_flags = {
+                    "can_view",
+                    "can_add_transactions",
+                    "can_edit_transactions",
+                    "can_manage_budgets",
+                }
+                if permission_flag not in valid_flags:
+                    return jsonify({"error": "Invalid permission configuration."}), 500
+                perm = database.execute(
+                    f"""
+                    SELECT {permission_flag}
+                    FROM family_permissions
+                    WHERE parent_user_id = ? AND child_user_id = ?
+                    """,
+                    (target_parent_id, user["id"]),
+                ).fetchone()
+                if not perm or perm[permission_flag] != 1:
+                    return jsonify({
+                        "error":f"Forbidden: missing '{permission_flag}' permission."
+                    }), 403
+                g.effective_user_id = target_parent_id
+            else:
+                g.effective_user_id = user["id"]
+            return view(*args, **kwargs)
+        return wrapped_view
+    return decorator
+
+def parse_date_filters(args):
+    """
+    Parses 'start_date', 'end_date'(YYYY-MM-DD), or 'range' ('7d', '30d', 'month', 'year')
+    from request.args. Returns (start_iso, end_iso, error_message).
+    """
+    today = date_value.today()
+    range_preset = args.get("range", "").strip().lower()
+    raw_start = args.get("start_date", "").strip()
+    raw_end = args.get("end_date", "").strip()
+    start_dt = None
+    end_dt = None
+    if range_preset:
+        if range_preset == "7d":
+            start_dt = today - timedelta(days=7)
+            end_dt = today
+        elif range_preset == "30d":
+            start_dt = today - timedelta(days=30)
+            end_dt = today
+        elif range_preset == "month":
+            start_dt = today.replace(day = 1)
+            end_dt = today
+        elif range_preset == "year":
+            start_dt = today.replace(month = 1, day = 1)
+            end_dt = today
+        else:
+            return None, None, "Invalid range preset. use 7d, 30d, month, or year."
+        
+    if raw_start:
+        try:
+            start_dt = date_value.fromisoformat(raw_start)
+        except ValueError:
+            return None, None, "end_date must use YYYY-MM-DD format."
+
+    if raw_end:
+        try:
+           end_dt = date_value.fromisoformat(raw_end)
+        except ValueError:
+            return None, None, "end_date must use YYYY-MM-DD format."
+
+    if start_dt and end_dt and start_dt > end_dt:
+        return None, None, "start_date cannot be after end_date."
+
+    return (
+        start_dt.isoformat() if start_dt else None,
+        end_dt.isoformat() if end_dt else None,
+        None,
+    )
+
+def calculate_goal_milestones(goal_row):
+    target = Decimal(str(goal_row["target_amount"]))
+    current = Decimal(str(goal_row["current_amount"]))
+    remaining = max(Decimal("0.00"), target - current)
+
+    progress_pct = float((current/target)*100) if target > 0 else 0.0
+    progress_pct = round(min(progress_pct, 100.0), 2)
+    milestones = [25, 50, 75, 100]
+    reached_milestones = [m for m in milestones if progress_pct >= m]
+    next_milestone = next((m for m in milestones if progress_pct < m), None)
+
+    days_remaining = None
+    required_daily = None
+    required_monthly = None
+    status = "completed" if remaining == 0 else "in_progress"
+
+    if goal_row["target_date"] and remaining > 0:
+        try:
+            target_dt = date_value.fromisoformat(goal_row["target_date"])
+            days_remaining = (target_dt - date_value.today()).days
+            if days_remaining > 0:
+                required_daily = round(float(remaining / Decimal(days_remaining)), 2)
+                months = max(Decimal("1"), Decimal(days_remaining) / Decimal("30.44"))
+                required_monthly = round(float(remaining / months), 2)
+            else:
+                status = "overdue"
+        except ValueError:
+            pass
+    return {
+        "id": goal_row["id"],
+        "goal_name": goal_row["goal_name"],
+        "target_amount": float(target),
+        "current_amount": float(current),
+        "remaining_amount": round(float(remaining), 2),
+        "progress_percentage": progress_pct,
+        "reached_milestone": reached_milestones,
+        "next_milestone": next_milestone,
+        "target_date": goal_row["target_date"],
+        "days_remaining": days_remaining,
+        "required_daily_savings": required_daily,
+        "required_monthly_savings": required_monthly,
+        "status": status,
+    }
+
+def get_budget_window(start_date_str, period):
+    """Calculates the current active [window_start, window_end] for a recurring budget."""
+    today = date_value.today()
+    try:
+        anchor = date_value.fromisoformat(start_date_str)
+    except ValueError:
+        anchor = today.replace(day=1)
+
+    if anchor > today:
+        return anchor, anchor
+
+    if period == "weekly":
+        days_since = (today - anchor).days
+        window_start = anchor + timedelta(days=(days_since // 7) * 7)
+        window_end = window_start + timedelta(days=6)
+    elif period == "biweekly":
+        days_since = (today - anchor).days
+        window_start = anchor + timedelta(days=(days_since // 14) * 14)
+        window_end = window_start + timedelta(days=13)
+    elif period == "quarterly":
+        quarter_month = ((today.month - 1) // 3) * 3 + 1
+        window_start = today.replace(month=quarter_month, day=1)
+        next_q_month = quarter_month + 3
+        if next_q_month > 12:
+            window_end = date_value(today.year + 1, 1, 1) - timedelta(days=1)
+        else:
+            window_end = date_value(today.year, next_q_month, 1) - timedelta(days=1)
+    elif period == "yearly":
+        window_start = today.replace(month=1, day=1)
+        window_end = today.replace(month=12, day=31)
+    else:  # default: monthly
+        window_start = today.replace(day=1)
+        if today.month == 12:
+            window_end = date_value(today.year + 1, 1, 1) - timedelta(days=1)
+        else:
+            window_end = date_value(today.year, today.month + 1, 1) - timedelta(days=1)
+
+    return window_start, window_end
+
 
 def validate_password(password):
     if len(password) < 9:
@@ -552,21 +741,39 @@ def create_transaction():
 
 
 @app.route("/api/transactions", methods=["GET"])
-@login_required
+@require_role("admin", "parent", "standard", "child", permission_flag = "can_view")
 def get_transactions():
-    rows = get_db().execute(
-        """
-        SELECT *
-        FROM transactions
-        WHERE user_id = ?
-        ORDER BY date DESC, id DESC
-        """,
-        (session["user_id"],),
-    ).fetchall()
+    start_date, end_date, date_error = parse_date_filters(request.args)
+    if date_error:
+        return jsonify({"error": date_error}), 400
+    query = "SELECT * FROM transactions WHERE user_id = ?"
+    params = [g.effective_user_id]
 
-    transactions = [transaction_to_dict(row) for row in rows]
-    return jsonify({"transactions": transactions}), 200
+    if start_date:
+        query += " AND date >= ?"
+        params.append(start_date)
+    if end_date:
+        query += " AND date <= ?"
+        params.append(end_date)
 
+    category = request.args.get("category", "").strip()
+    if category:
+        query += " AND type = ?"
+        params.append(category)
+
+    tx_type = request.args.get("type", "").strip().lower()
+    if tx_type in {"income", "expense"}:
+        query += " AND type = ?"
+        params.append(tx_type)
+
+    query += " ORDER BY date DESC, id DESC"
+
+    rows = get_db().execute(query, params).fetchall()
+    return jsonify({
+        "filters": {"start_date": start_date, "end_date": end_date},
+        "count": len(rows),
+        "transactions": [transaction_to_dict(row) for row in rows],
+    }), 200
 
 @app.route("/api/transactions/<int:transaction_id>", methods=["PUT"])
 @login_required
@@ -641,6 +848,131 @@ def delete_transaction(transaction_id):
         return jsonify({"error": "Transaction not found."}), 404
 
     return jsonify({"message": "Transaction deleted successfully."}), 200
+
+@app.route("/api/savings-goals/milestones", methods=["GET"])
+@require_role("admin", "parent", "standard", "child", permission_flag = "can_view")
+def get_savings_milestones():
+    rows = get_db().execute(
+        """
+        SELECT id, goal_name, target_amount, current_amount, target_date, created_at
+        FROM savings_goals
+        WHERE user_id = ?
+        ORDER BY target_date ASC, id DESC
+        """,
+        (g.effective_user_id,),
+    ).fetchall()
+
+    goals_data = [calculate_goal_milestones(row) for row in rows]
+    active_goals = [g_item for g_item in goals_data if g_item["status"] != "completed"]
+
+    total_target = sum(g_item["target_amount"] for g_item in active_goals)
+    total_saved = sum(g_item["current_amount"] for g_item in active_goals)
+    overall_pct = round((total_saved/total_target)*100, 2) if total_target > 0 else 0.0
+
+    return jsonify({
+        "summary": {
+            "active_goals_count": len(active_goals),
+            "completed_goals_count": len(goals_data) - len(active_goals),
+            "total_active_target": round(total_target, 2),
+            "total_active_saved": round(total_saved, 2),
+            "overall_progress_percentage": overall_pct,
+        },
+        "milestones": goals_data,
+    }), 200
+
+@app.route("/api/budgets/summary", methods=["GET"])
+@require_role("admin", "parent", "standard", "child", permission_flag="can_view")
+def get_budget_calculations():
+    database = get_db()
+    budgets = database.execute(
+        """
+        SELECT b.id, b.budget_name, b.amount, b.period, b.start_date,
+               c.category_name
+        FROM budgets b
+        LEFT JOIN categories c ON b.category_id = c.id
+        WHERE b.user_id = ?
+        ORDER BY b.id DESC
+        """,
+        (g.effective_user_id,),
+    ).fetchall()
+
+    results = []
+    total_budgeted = Decimal("0.00")
+    total_spent = Decimal("0.00")
+
+    for budget in budgets:
+        limit_amount = Decimal(str(budget["amount"]))
+        window_start, window_end = get_budget_window(budget["start_date"], budget["period"])
+
+        if budget["category_name"]:
+            spent_row = database.execute(
+                """
+                SELECT COALESCE(SUM(amount), 0) AS spent
+                FROM transactions
+                WHERE user_id = ?
+                  AND type = 'expense'
+                  AND category = ?
+                  AND date >= ?
+                  AND date <= ?
+                """,
+                (
+                    g.effective_user_id,
+                    budget["category_name"],
+                    window_start.isoformat(),
+                    window_end.isoformat(),
+                ),
+            ).fetchone()
+        else:
+            # Uncategorized / overall budget
+            spent_row = database.execute(
+                """
+                SELECT COALESCE(SUM(amount), 0) AS spent
+                FROM transactions
+                WHERE user_id = ?
+                  AND type = 'expense'
+                  AND date >= ?
+                  AND date <= ?
+                """,
+                (
+                    g.effective_user_id,
+                    window_start.isoformat(),
+                    window_end.isoformat(),
+                ),
+            ).fetchone()
+
+        spent_amount = Decimal(str(spent_row["spent"]))
+        remaining_amount = limit_amount - spent_amount
+        utilization_pct = (
+            round(float((spent_amount / limit_amount) * 100), 2)
+            if limit_amount > 0
+            else 0.0
+        )
+
+        total_budgeted += limit_amount
+        total_spent += spent_amount
+
+        results.append({
+            "id": budget["id"],
+            "budget_name": budget["budget_name"],
+            "category": budget["category_name"] or "All Categories",
+            "period": budget["period"],
+            "window_start": window_start.isoformat(),
+            "window_end": window_end.isoformat(),
+            "limit_amount": float(limit_amount),
+            "spent_amount": round(float(spent_amount), 2),
+            "remaining_amount": round(float(remaining_amount), 2),
+            "utilization_percentage": utilization_pct,
+            "is_over_budget": spent_amount > limit_amount,
+        })
+
+    return jsonify({
+        "totals": {
+            "total_budgeted": round(float(total_budgeted), 2),
+            "total_spent": round(float(total_spent), 2),
+            "total_remaining": round(float(total_budgeted - total_spent), 2),
+        },
+        "budgets": results,
+    }), 200
 
 
 @app.route("/logout")
