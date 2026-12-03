@@ -8,6 +8,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const transactionsUrl = dashboard.dataset.transactionsUrl;
   const budgetsUrl = dashboard.dataset.budgetsUrl;
   const budgetSummaryUrl = dashboard.dataset.budgetSummaryUrl;
+  const spendingSummaryUrl = dashboard.dataset.spendingSummaryUrl;
   const goalsUrl = "/api/savings-goals";
   const loginUrl = dashboard.dataset.loginUrl;
   const status = document.querySelector("#dashboard-status");
@@ -36,6 +37,12 @@ document.addEventListener("DOMContentLoaded", () => {
   let goals = [];
   let editingGoalId = null;
   let contributionGoalId = null;
+  let selectedSpendingPeriod = "monthly";
+  let spendingRequestId = 0;
+  const spendingPeriod = document.querySelector("#spending-period");
+  const spendingChart = document.querySelector("#spending-chart");
+  const spendingLabels = document.querySelector("#spending-labels");
+  const spendingRange = document.querySelector("#spending-range");
 
   const currencyFormatter = new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -100,36 +107,36 @@ document.addEventListener("DOMContentLoaded", () => {
     document.querySelector("#savings-rate").textContent = `${savingsRate.toFixed(1)}%`;
   };
 
-  const renderSpendingChart = () => {
-    const now = new Date();
-    const weeklyExpenses = [0, 0, 0, 0, 0];
-
-    transactions.forEach((transaction) => {
-      if (transaction.type !== "expense") {
-        return;
-      }
-
-      const transactionDate = new Date(`${transaction.date}T00:00:00`);
-      if (
-        transactionDate.getFullYear() !== now.getFullYear() ||
-        transactionDate.getMonth() !== now.getMonth()
-      ) {
-        return;
-      }
-
-      const weekIndex = Math.min(Math.floor((transactionDate.getDate() - 1) / 7), 4);
-      weeklyExpenses[weekIndex] += Number(transaction.amount) || 0;
+  const renderSpendingChart = (summary) => {
+    spendingChart.replaceChildren();
+    spendingLabels.replaceChildren();
+    spendingChart.style.gridTemplateColumns = `repeat(${summary.spending.length}, minmax(0, 1fr))`;
+    spendingLabels.style.gridTemplateColumns = `repeat(${summary.labels.length}, minmax(0, 1fr))`;
+    const highestExpense = Math.max(...summary.spending, 0);
+    summary.spending.forEach((amount, index) => {
+      const bar = document.createElement("span");
+      bar.style.height = highestExpense > 0 ? `${Math.max((amount / highestExpense) * 100, 8)}%` : "4%";
+      bar.setAttribute("aria-label", `${summary.labels[index]}: ${formatCurrency(amount)}`);
+      const value = document.createElement("b"); value.textContent = compactCurrencyFormatter.format(amount); bar.append(value); spendingChart.append(bar);
+      const label = document.createElement("span"); label.textContent = summary.labels[index]; spendingLabels.append(label);
     });
+    spendingRange.textContent = `${formatDate(summary.start_date)} – ${formatDate(summary.end_date)}`;
+    document.querySelector("#spending-total").textContent = formatCurrency(summary.total_spending);
+  };
 
-    const highestExpense = Math.max(...weeklyExpenses, 0);
-    const bars = document.querySelectorAll("#spending-chart span");
-
-    bars.forEach((bar, index) => {
-      const amount = weeklyExpenses[index];
-      const height = highestExpense > 0 ? Math.max((amount / highestExpense) * 100, 8) : 4;
-      bar.style.height = `${height}%`;
-      bar.querySelector("b").textContent = compactCurrencyFormatter.format(amount);
-    });
+  const loadSpendingSummary = async () => {
+    const requestId = ++spendingRequestId;
+    spendingRange.textContent = "Loading spending...";
+    try {
+      const response = await fetch(`${spendingSummaryUrl}?period=${encodeURIComponent(selectedSpendingPeriod)}`, { headers: { Accept: "application/json" } });
+      const summary = await handleApiResponse(response);
+      if (requestId !== spendingRequestId) return;
+      renderSpendingChart(summary);
+    } catch (error) {
+      if (requestId !== spendingRequestId) return;
+      spendingRange.textContent = error.message;
+      spendingChart.replaceChildren(); spendingLabels.replaceChildren(); document.querySelector("#spending-total").textContent = formatCurrency(0);
+    }
   };
 
   const createCell = (content, className = "") => {
@@ -202,7 +209,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const renderDashboard = () => {
     calculateTotals();
-    renderSpendingChart();
     renderTransactions();
   };
 
@@ -281,6 +287,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const data = await handleApiResponse(response);
       transactions = data.transactions;
       renderDashboard();
+      await loadSpendingSummary();
       await loadBudgets();
       await loadGoals();
       setStatus("");
@@ -459,6 +466,10 @@ document.addEventListener("DOMContentLoaded", () => {
   form.addEventListener("submit", saveTransaction);
   document.querySelector("#close-transaction-dialog").addEventListener("click", closeTransactionForm);
   document.querySelector("#cancel-transaction").addEventListener("click", closeTransactionForm);
+  spendingPeriod.addEventListener("change", () => {
+    selectedSpendingPeriod = spendingPeriod.value;
+    loadSpendingSummary();
+  });
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) {
       closeTransactionForm();

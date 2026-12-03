@@ -14,6 +14,7 @@ Dashboard | Finance Tracker
     data-transactions-url="{{ url_for('get_transactions') }}"
     data-budgets-url="{{ url_for('get_budgets') }}"
     data-budget-summary-url="{{ url_for('get_budget_calculations') }}"
+    data-spending-summary-url="{{ url_for('get_spending_summary') }}"
     data-login-url="{{ url_for('login') }}">
 
     <div class="dashboard-title">
@@ -73,24 +74,14 @@ Dashboard | Finance Tracker
         <section class="panel" aria-labelledby="spending-heading">
             <div class="panel-header">
                 <h2 id="spending-heading">Spending Snapshot</h2>
-                <span>This month</span>
+                <label class="period-control" for="spending-period"><span class="visually-hidden">Tracking period</span><select id="spending-period"><option value="weekly">Weekly</option><option value="biweekly">Biweekly</option><option value="monthly" selected>Monthly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select></label>
             </div>
 
-            <div class="bar-chart" id="spending-chart" aria-label="Expenses grouped by week this month">
-                <span><b>$0</b></span>
-                <span><b>$0</b></span>
-                <span><b>$0</b></span>
-                <span><b>$0</b></span>
-                <span><b>$0</b></span>
-            </div>
+            <div class="chart-range" id="spending-range" aria-live="polite">Loading spending...</div>
+            <div class="bar-chart" id="spending-chart" aria-label="Expenses for the selected tracking period"></div>
 
-            <div class="chart-labels" aria-hidden="true">
-                <span>W1</span>
-                <span>W2</span>
-                <span>W3</span>
-                <span>W4</span>
-                <span>W5</span>
-            </div>
+            <div class="chart-labels" id="spending-labels" aria-hidden="true"></div>
+            <div class="chart-total">Total spending: <strong id="spending-total">$0.00</strong></div>
         </section>
 
     </div>

@@ -11,6 +11,7 @@ from flask import Flask, g, jsonify, redirect, render_template, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from token_service import generate_recovery_token, hash_token, verify_recovery_token
+from strategies import get_tracking_strategy
 
 
 app = Flask(__name__)
@@ -1005,6 +1006,43 @@ def delete_transaction(transaction_id):
 def get_savings_goals():
     goals = [calculate_goal_milestones(row) for row in goal_query(get_db(), session["user_id"]).fetchall()]
     return jsonify({"goals": goals}), 200
+
+
+@app.route("/api/spending/summary", methods=["GET"])
+@login_required
+def get_spending_summary():
+    period = request.args.get("period", "monthly").strip().lower()
+    strategy = get_tracking_strategy(period)
+    if strategy is None:
+        return jsonify({"error": "period must be weekly, biweekly, monthly, quarterly, or yearly."}), 400
+
+    start, end = strategy.date_range(date_value.today())
+    buckets = strategy.chart_buckets(start, end)
+    rows = get_db().execute(
+        """SELECT date, amount FROM transactions
+           WHERE user_id = ? AND type = 'expense' AND date >= ? AND date <= ?
+           ORDER BY date ASC, id ASC""",
+        (session["user_id"], start.isoformat(), end.isoformat()),
+    ).fetchall()
+    amounts = [Decimal("0.00") for _ in buckets]
+    for row in rows:
+        transaction_date = date_value.fromisoformat(row["date"])
+        bucket_index = next(
+            (index for index, bucket in enumerate(buckets) if bucket.start <= transaction_date <= bucket.end),
+            None,
+        )
+        if bucket_index is not None:
+            amounts[bucket_index] += Decimal(str(row["amount"]))
+
+    spending = [round(float(amount), 2) for amount in amounts]
+    return jsonify({
+        "period": period,
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "labels": [bucket.label for bucket in buckets],
+        "spending": spending,
+        "total_spending": round(float(sum(amounts, Decimal("0.00"))), 2),
+    }), 200
 
 
 @app.route("/api/savings-goals", methods=["POST"])

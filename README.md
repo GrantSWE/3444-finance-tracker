@@ -89,3 +89,7 @@ Run all token, password-recovery, authentication, dashboard, and transaction reg
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+## Spending Tracking Strategies
+
+The spending summary uses the Strategy pattern in `strategies/tracking_periods.py`. The abstract `TrackingPeriodStrategy` interface defines reporting date ranges and chart buckets, with concrete weekly, biweekly, monthly, quarterly, and yearly strategies. A registry selects the strategy from the `period` query parameter, and `GET /api/spending/summary` uses that strategy to aggregate expense transactions. New reporting periods can be added by implementing the interface and registering the strategy without changing the reporting route.
