@@ -13,6 +13,26 @@
   gap: 22px;
 }
 
+.dashboard-heading h1 { white-space: nowrap; }
+.dashboard-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-width: 0; }
+.account-selector { display: block; min-width: 0; }
+.account-selector select,
+.period-control select {
+  min-height: 34px;
+  max-width: 230px;
+  padding: 6px 28px 6px 9px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: none;
+  color: var(--ink);
+  background: #ffffff;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+}
+
 .dashboard-title h1 {
   margin: 0;
   font-size: clamp(2.3rem, 7vw, 4.8rem);
@@ -30,6 +50,8 @@
 .dashboard-status:empty {
   display: none;
 }
+
+.account-status-banner { margin: 0 0 16px; padding: 10px 12px; border-left: 3px solid var(--green); color: var(--green-dark); background: rgba(31, 138, 97, 0.08); font-size: 0.85rem; font-weight: 700; line-height: 1.4; }
 
 .dashboard-status.is-error {
   padding: 12px 14px;
@@ -130,18 +152,6 @@
   font-size: 0.7rem;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-}
-
-.period-control select {
-  min-height: 34px;
-  padding: 6px 28px 6px 9px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  color: var(--ink);
-  background: #ffffff;
-  font: inherit;
-  font-size: 0.8rem;
-  font-weight: 700;
 }
 
 /* BUDGET PROGRESS */
@@ -543,6 +553,8 @@
     align-items: flex-start;
     flex-direction: column;
   }
+
+  .dashboard-actions { width: 100%; justify-content: flex-start; }
 }
 
 /* MOBILE */
@@ -555,6 +567,9 @@
   .table-add-button {
     width: 100%;
   }
+
+  .dashboard-actions { align-items: stretch; flex-direction: column; }
+  .account-selector select { width: 100%; max-width: none; }
 
   .stats-grid {
     grid-template-columns: 1fr;

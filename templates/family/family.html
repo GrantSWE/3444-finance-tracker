@@ -1,0 +1,18 @@
+{% extends "layouts/base.html" %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/family.css') }}">{% endblock %}
+{% block title %}Family | Finance Tracker{% endblock %}
+{% block content %}
+<section class="family-shell" id="family-page" data-csrf-token="{{ csrf_token() }}">
+    <div class="family-heading"><div><span class="eyebrow">Family management</span><h1>Manage your family accounts</h1></div></div>
+    <div id="family-message" role="status" aria-live="polite"></div>
+    <section class="family-card" id="standard-family-card" hidden>
+        <h2>Start a Family</h2><p>Enable family management to become a parent account and invite child accounts.</p>
+        <button class="button button-primary" id="enable-family" type="button">Enable Family Management</button>
+        <hr><h2>Join a Family</h2><p>Joining links your existing financial information to a parent and makes your dashboard read-only.</p>
+        <form id="join-family-form"><label for="invitation-code">Invitation code</label><input id="invitation-code" name="code" required autocomplete="off"><button class="button button-secondary" type="submit">Join Family</button></form>
+    </section>
+    <section class="family-card" id="parent-family-card" hidden><div class="family-card-heading"><div><h2>Linked Children</h2><p>Parents can view and manage linked child accounts.</p></div><button class="button button-primary" id="invite-child" type="button">Invite Child</button></div><div id="invitation-result" hidden></div><div id="children-list"></div><div><h3>Active invitations</h3><div id="invitations-list"></div></div></section>
+    <section class="family-card" id="child-family-card" hidden><h2>Linked Parent</h2><div id="parent-details"></div><p class="read-only-notice">Your linked parent can manage your financial information. You can still view your dashboard and reporting periods.</p><button class="button button-secondary" id="leave-family" type="button">Leave Family</button></section>
+</section>
+<script src="{{ url_for('static', filename='js/family.js') }}" defer></script>
+{% endblock %}

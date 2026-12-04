@@ -93,6 +93,25 @@ CREATE TABLE IF NOT EXISTS family_permissions (
     FOREIGN KEY (child_user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_family_permissions_child
+    ON family_permissions(child_user_id);
+
+CREATE TABLE IF NOT EXISTS family_invitations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    parent_user_id INTEGER NOT NULL,
+    code_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TEXT NOT NULL,
+    redeemed_at TEXT,
+    redeemed_by_user_id INTEGER,
+    revoked_at TEXT,
+    FOREIGN KEY (parent_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (redeemed_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_family_invitations_parent
+    ON family_invitations(parent_user_id);
+
 CREATE TABLE IF NOT EXISTS password_resets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -133,4 +152,3 @@ INSERT OR IGNORE INTO categories (category_name, category_type) VALUES
     ('Entertainment', 'expense'),
     ('Shopping', 'expense'),
     ('Other Expense', 'expense');
-

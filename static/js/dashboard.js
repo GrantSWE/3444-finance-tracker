@@ -11,6 +11,29 @@ document.addEventListener("DOMContentLoaded", () => {
   const spendingSummaryUrl = dashboard.dataset.spendingSummaryUrl;
   const goalsUrl = "/api/savings-goals";
   const loginUrl = dashboard.dataset.loginUrl;
+  const currentRole = dashboard.dataset.currentRole;
+  const csrfToken = dashboard.dataset.csrfToken;
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = (input, init = {}) => {
+    const requestInit = { ...init, headers: new Headers(init.headers || {}) };
+    requestInit.headers.set("X-CSRF-Token", csrfToken);
+    const selector = document.querySelector("#managed-account");
+    const ownId = String(document.body.dataset.userId || "");
+    const targetId = selector && selector.value && selector.value !== ownId ? selector.value : null;
+    const url = new URL(input instanceof Request ? input.url : input, window.location.origin);
+    if (targetId && url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/family")) {
+      if ((requestInit.method || "GET").toUpperCase() === "GET") {
+        url.searchParams.set("user_id", targetId);
+        input = url.toString();
+      } else if ((requestInit.method || "GET").toUpperCase() === "DELETE" || !requestInit.body) {
+        url.searchParams.set("user_id", targetId);
+        input = url.toString();
+      } else if (requestInit.body && typeof requestInit.body === "string") {
+        try { const payload = JSON.parse(requestInit.body); payload.user_id = Number(targetId); requestInit.body = JSON.stringify(payload); } catch (error) { /* non-JSON request */ }
+      }
+    }
+    return nativeFetch(input, requestInit);
+  };
   const status = document.querySelector("#dashboard-status");
   const transactionsBody = document.querySelector("#transactions-body");
   const emptyState = document.querySelector("#transactions-empty");
@@ -190,7 +213,7 @@ document.addEventListener("DOMContentLoaded", () => {
       deleteButton.dataset.transactionId = transaction.id;
       deleteButton.textContent = "Delete";
 
-      actions.append(editButton, deleteButton);
+      if (currentRole !== "child") actions.append(editButton, deleteButton);
       const signedAmount = `${transaction.type === "income" ? "+" : "−"}${formatCurrency(
         transaction.amount
       )}`;
@@ -232,7 +255,7 @@ document.addEventListener("DOMContentLoaded", () => {
       row.querySelector(".budget-meta span:first-child").textContent = `${formatCurrency(budget.spent_amount)} of ${formatCurrency(budget.limit_amount)} used`;
       row.querySelector(".budget-meta span:last-child").textContent = budget.is_over_budget ? `Over by ${formatCurrency(Math.abs(budget.remaining_amount))}` : `${formatCurrency(budget.remaining_amount)} remaining`;
       const actions = row.querySelector(".budget-actions");
-      [ ["Edit", "edit-budget"], ["Delete", "delete-budget"] ].forEach(([label, action]) => {
+      if (currentRole !== "child") [ ["Edit", "edit-budget"], ["Delete", "delete-budget"] ].forEach(([label, action]) => {
         const button = document.createElement("button"); button.type = "button"; button.className = `row-action${action === "delete-budget" ? " row-action--delete" : ""}`; button.dataset.action = action; button.dataset.budgetId = budget.id; button.textContent = label; actions.append(button);
       });
       budgetList.append(row);
@@ -267,7 +290,7 @@ document.addEventListener("DOMContentLoaded", () => {
         milestone.classList.toggle("is-achieved", goal.reached_milestone.includes(percentage));
       });
       const actions = card.querySelector(".goal-actions");
-      [["Add Contribution", "contribute-goal"], ["Edit", "edit-goal"], ["Delete", "delete-goal"]].forEach(([label, action]) => { const b = document.createElement("button"); b.type = "button"; b.className = `row-action${action === "delete-goal" ? " row-action--delete" : ""}`; b.dataset.action = action; b.dataset.goalId = goal.id; b.textContent = label; actions.append(b); });
+      if (currentRole !== "child") [["Add Contribution", "contribute-goal"], ["Edit", "edit-goal"], ["Delete", "delete-goal"]].forEach(([label, action]) => { const b = document.createElement("button"); b.type = "button"; b.className = `row-action${action === "delete-goal" ? " row-action--delete" : ""}`; b.dataset.action = action; b.dataset.goalId = goal.id; b.textContent = label; actions.append(b); });
       goalsList.append(card);
     });
   };
@@ -276,6 +299,21 @@ document.addEventListener("DOMContentLoaded", () => {
     goalMessage.textContent = "Loading savings goals...";
     try { const data = await handleApiResponse(await fetch(`${goalsUrl}/milestones`, { headers: { Accept: "application/json" } })); goals = data.milestones; renderGoals(); }
     catch (error) { goalMessage.textContent = error.message; }
+  };
+
+  const loadManagedAccounts = async () => {
+    if (currentRole !== "parent") return;
+    try {
+      const family = await handleApiResponse(await nativeFetch("/api/family", { headers: { Accept: "application/json", "X-CSRF-Token": csrfToken } }));
+      const selector = document.querySelector("#managed-account");
+      family.children.forEach((child) => { const option = document.createElement("option"); option.value = child.id; option.textContent = `${child.full_name} (${child.username})`; selector.append(option); });
+      const requestedAccount = new URLSearchParams(window.location.search).get("user_id");
+      if (requestedAccount && [...selector.options].some((option) => option.value === requestedAccount)) selector.value = requestedAccount;
+      const updateIndicator = () => { const indicator = document.querySelector("#managed-account-indicator"); if (selector.value === String(sessionUserId)) { indicator.hidden = true; } else { indicator.hidden = false; indicator.textContent = `You are managing ${selector.options[selector.selectedIndex].textContent}'s financial account.`; } };
+      updateIndicator();
+      selector.addEventListener("change", () => { [dialog, budgetDialog, goalDialog, contributionDialog].forEach((item) => { if (item.open) item.close(); }); updateIndicator(); loadTransactions(); });
+      await loadTransactions();
+    } catch (error) { setStatus(error.message, true); }
   };
 
   const loadTransactions = async () => {
@@ -387,7 +425,7 @@ document.addEventListener("DOMContentLoaded", () => {
     budgetDialog.showModal();
   };
   const closeBudgetForm = () => budgetDialog.close();
-  document.querySelector("#add-budget-button").addEventListener("click", () => openBudgetForm());
+  document.querySelector("#add-budget-button")?.addEventListener("click", () => openBudgetForm());
   document.querySelector("#close-budget-dialog").addEventListener("click", closeBudgetForm);
   document.querySelector("#cancel-budget").addEventListener("click", closeBudgetForm);
   budgetList.addEventListener("click", (event) => { const button = event.target.closest("[data-action]"); if (!button) return; const budget = budgets.find((item) => item.id === Number(button.dataset.budgetId)); if (!budget) return; if (button.dataset.action === "edit-budget") openBudgetForm(budget); else if (window.confirm(`Delete “${budget.budget_name}”? This cannot be undone.`)) fetch(`${budgetsUrl}/${budget.id}`, { method: "DELETE", headers: { Accept: "application/json" } }).then(handleApiResponse).then(loadBudgets).catch((error) => { budgetMessage.textContent = error.message; }); });
@@ -402,7 +440,7 @@ document.addEventListener("DOMContentLoaded", () => {
   };
   const closeGoalForm = () => goalDialog.close();
   const closeContributionForm = () => contributionDialog.close();
-  document.querySelector("#add-goal-button").addEventListener("click", () => openGoalForm());
+  document.querySelector("#add-goal-button")?.addEventListener("click", () => openGoalForm());
   document.querySelector("#close-goal-dialog").addEventListener("click", closeGoalForm);
   document.querySelector("#cancel-goal").addEventListener("click", closeGoalForm);
   document.querySelector("#close-contribution-dialog").addEventListener("click", closeContributionForm);
@@ -436,7 +474,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
-  document.querySelector("#add-transaction-button").addEventListener("click", () => {
+  document.querySelector("#add-transaction-button")?.addEventListener("click", () => {
     openTransactionForm();
   });
 
@@ -476,5 +514,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  loadTransactions();
+  const sessionUserId = document.body.dataset.userId;
+  loadManagedAccounts();
+  if (currentRole !== "parent") loadTransactions();
+  if (currentRole === "child") document.querySelectorAll("#add-transaction-button, [data-open-transaction-form], #add-budget-button, #add-goal-button").forEach((button) => { button.hidden = true; });
 });

@@ -2,6 +2,7 @@ import os
 import secrets
 import smtplib
 import sqlite3
+import hashlib
 from datetime import date as date_value, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from email.mime.text import MIMEText
@@ -38,6 +39,34 @@ app.config.update(
     PASSWORD_RESET_TOKEN_TTL=int(os.environ.get("PASSWORD_RESET_TOKEN_TTL", 900)),
     MAIL_SUPPRESS_SEND=False,
 )
+
+
+def csrf_token():
+    token = session.get("csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["csrf_token"] = token
+    return token
+
+
+@app.context_processor
+def inject_security_helpers():
+    return {"csrf_token": csrf_token}
+
+
+@app.before_request
+def protect_state_changes():
+    if request.method in {"GET", "HEAD", "OPTIONS"} or app.config.get("TESTING"):
+        return None
+    supplied = request.headers.get("X-CSRF-Token")
+    if not supplied and request.form:
+        supplied = request.form.get("csrf_token")
+    expected = session.get("csrf_token")
+    if not expected or not supplied or not secrets.compare_digest(expected, supplied):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "CSRF validation failed."}), 403
+        return "CSRF validation failed.", 403
+    return None
 
 
 def get_db():
@@ -89,6 +118,12 @@ def init_db():
                 "UPDATE users SET role = 'standard' WHERE role IS NULL"
             )
             database.execute("PRAGMA user_version = 1")
+            version = 1
+        if version < 2:
+            database.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_family_permissions_child ON family_permissions(child_user_id)"
+            )
+            database.execute("PRAGMA user_version = 2")
         database.commit()
     except (OSError, sqlite3.DatabaseError) as error:
         database.rollback()
@@ -108,60 +143,78 @@ def login_required(view):
 
     return decorated_function
 
+
+def current_user_record(database=None):
+    database = database or get_db()
+    return database.execute(
+        "SELECT id, full_name, username, role FROM users WHERE id = ?",
+        (session["user_id"],),
+    ).fetchone()
+
+
+def requested_target_user_id():
+    raw = request.args.get("user_id")
+    if raw is None and request.is_json:
+        raw = (request.get_json(silent=True) or {}).get("user_id")
+    if raw in (None, ""):
+        return session["user_id"]
+    try:
+        target_id = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return target_id if target_id > 0 else None
+
+
+def can_access_target(database, actor, target_id, write=False):
+    if not target_id:
+        return False
+    if target_id == actor["id"]:
+        return not (write and actor["role"] == "child")
+    if actor["role"] != "parent":
+        return False
+    relationship = database.execute(
+        "SELECT 1 FROM family_permissions WHERE parent_user_id = ? AND child_user_id = ?",
+        (actor["id"], target_id),
+    ).fetchone()
+    return relationship is not None
+
+
+def financial_access(write=False):
+    def decorator(view):
+        @wraps(view)
+        @login_required
+        def wrapped(*args, **kwargs):
+            database = get_db()
+            actor = current_user_record(database)
+            if not actor:
+                session.clear()
+                return jsonify({"error": "Authentication required."}), 401
+            target_id = requested_target_user_id()
+            if target_id is None:
+                return jsonify({"error": "Invalid target user."}), 400
+            target = database.execute("SELECT id FROM users WHERE id = ?", (target_id,)).fetchone()
+            if not target or not can_access_target(database, actor, target_id, write=write):
+                return jsonify({"error": "Forbidden."}), 403
+            g.current_user_role = actor["role"]
+            g.effective_user_id = target_id
+            return view(*args, **kwargs)
+        return wrapped
+    return decorator
+
 def require_role(*allowed_roles, permission_flag=None):
     def decorator(view):
         @wraps(view)
         @login_required
         def wrapped_view(*args, **kwargs):
             database = get_db()
-            user = database.execute(
-                "SELECT id, role FROM users WHERE id = ?",
-                (session["user_id"],),
-            ).fetchone()
-            if not user:
-                session.clear()
-                return jsonify({"error": "Authentication required."}), 401
-            g.current_user_role = user["role"]
-            if user["role"] not in allowed_roles:
-                return jsonify({
-                    "error": f"Forbidden: requires one of roles {list(allowed_roles)}."
-                }), 403
-
-            target_parent_id = request.args.get("parent_id", type=int)
-            if not target_parent_id and request.is_json:
-                payload = request.get_json(silent=True) or {}
-                target_parent_id = payload.get("parent_id")
-            if target_parent_id and target_parent_id != user["id"]:
-                if user["role"] == "admin":
-                    g.effective_user_id = target_parent_id
-                    return view(*args, **kwargs)
-
-                if not permission_flag:
-                    return jsonify({"error": "Forbidden: cross-account access denied."}), 403
-
-                valid_flags = {
-                    "can_view",
-                    "can_add_transactions",
-                    "can_edit_transactions",
-                    "can_manage_budgets",
-                }
-                if permission_flag not in valid_flags:
-                    return jsonify({"error": "Invalid permission configuration."}), 500
-                perm = database.execute(
-                    f"""
-                    SELECT {permission_flag}
-                    FROM family_permissions
-                    WHERE parent_user_id = ? AND child_user_id = ?
-                    """,
-                    (target_parent_id, user["id"]),
-                ).fetchone()
-                if not perm or perm[permission_flag] != 1:
-                    return jsonify({
-                        "error":f"Forbidden: missing '{permission_flag}' permission."
-                    }), 403
-                g.effective_user_id = target_parent_id
-            else:
-                g.effective_user_id = user["id"]
+            actor = current_user_record(database)
+            if not actor or actor["role"] not in allowed_roles:
+                return jsonify({"error": "Forbidden."}), 403
+            target_id = requested_target_user_id()
+            if target_id is None or not can_access_target(database, actor, target_id, write=request.method != "GET"):
+                return jsonify({"error": "Forbidden."}), 403
+            g.current_user_role = actor["role"]
+            g.effective_user_id = target_id
             return view(*args, **kwargs)
         return wrapped_view
     return decorator
@@ -435,6 +488,34 @@ def build_recovery_link(token):
     return f"{base_url}{url_for('reset_password', token=token)}"
 
 
+def invitation_digest(code):
+    return hashlib.sha256(code.strip().upper().encode("utf-8")).hexdigest()
+
+
+def family_state(database, user_id):
+    user = database.execute("SELECT id, full_name, username, role FROM users WHERE id = ?", (user_id,)).fetchone()
+    state = {"user": dict(user), "children": [], "parent": None, "invitations": []}
+    if user["role"] == "parent":
+        state["children"] = [dict(row) for row in database.execute(
+            """SELECT u.id, u.full_name, u.username FROM users u
+               JOIN family_permissions fp ON fp.child_user_id = u.id
+               WHERE fp.parent_user_id = ? ORDER BY u.username""", (user_id,)
+        ).fetchall()]
+        state["invitations"] = [dict(row) for row in database.execute(
+            """SELECT id, created_at, expires_at FROM family_invitations
+               WHERE parent_user_id = ? AND redeemed_at IS NULL AND revoked_at IS NULL
+               ORDER BY id DESC""", (user_id,)
+        ).fetchall()]
+    elif user["role"] == "child":
+        parent = database.execute(
+            """SELECT u.id, u.full_name, u.username FROM users u
+               JOIN family_permissions fp ON fp.parent_user_id = u.id
+               WHERE fp.child_user_id = ?""", (user_id,)
+        ).fetchone()
+        state["parent"] = dict(parent) if parent else None
+    return state
+
+
 def get_active_password_reset(database, token):
     payload = verify_recovery_token(token, app.config["SECRET_KEY"])
     if payload is None:
@@ -650,6 +731,7 @@ def register():
         email = request.form.get("email", "").strip().lower()
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "")
+        invitation_code = request.form.get("invitation_code", "").strip()
         password_error = validate_password(password)
 
         if not full_name or not email or not username or not password:
@@ -680,17 +762,21 @@ def register():
                 )
 
                 try:
-                    cursor = database.execute(
-                        """
-                        INSERT INTO users (full_name, email, username, password_hash)
-                        VALUES (?, ?, ?, ?)
-                        """,
-                        (full_name, email, username, password_hash),
-                    )
-                    database.commit()
-                except sqlite3.IntegrityError:
+                    with database:
+                        cursor = database.execute(
+                            """
+                            INSERT INTO users (full_name, email, username, password_hash)
+                            VALUES (?, ?, ?, ?)
+                            """,
+                            (full_name, email, username, password_hash),
+                        )
+                        if invitation_code:
+                            _, invitation_error = redeem_invitation(database, cursor.lastrowid, invitation_code)
+                            if invitation_error:
+                                raise ValueError(invitation_error)
+                except (sqlite3.IntegrityError, ValueError) as registration_error:
                     database.rollback()
-                    error = "That email or username is already registered."
+                    error = str(registration_error) if isinstance(registration_error, ValueError) else "That email or username is already registered."
                 else:
                     session.clear()
                     session["user_id"] = cursor.lastrowid
@@ -842,18 +928,161 @@ def reset_password(token):
 @app.route("/dashboard")
 @login_required
 def dashboard():
-    return render_template("dashboard/dashboard.html")
+    user = current_user_record()
+    return render_template("dashboard/dashboard.html", current_role=user["role"])
 
+
+@app.route("/family")
+@login_required
+def family():
+    return render_template("family/family.html", current_role=current_user_record()["role"])
+
+
+@app.route("/api/family", methods=["GET"])
+@login_required
+def get_family():
+    return jsonify(family_state(get_db(), session["user_id"])), 200
+
+
+@app.route("/api/family/enable", methods=["POST"])
+@login_required
+def enable_family_management():
+    database = get_db()
+    user = current_user_record(database)
+    if user["role"] != "standard":
+        return jsonify({"error": "Only standard users can enable family management."}), 400
+    database.execute("UPDATE users SET role = 'parent' WHERE id = ? AND role = 'standard'", (user["id"],))
+    database.commit()
+    return jsonify({"message": "Family management enabled."}), 200
+
+
+def eligible_invitation_parent(database, parent_id):
+    row = database.execute("SELECT role FROM users WHERE id = ?", (parent_id,)).fetchone()
+    return row and row["role"] == "parent"
+
+
+@app.route("/api/family/invitations", methods=["POST"])
+@login_required
+def create_family_invitation():
+    database = get_db()
+    if not eligible_invitation_parent(database, session["user_id"]):
+        return jsonify({"error": "Only parent accounts can create invitations."}), 403
+    code = secrets.token_urlsafe(9).replace("-", "").replace("_", "").upper()
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(hours=24)
+    database.execute(
+        "INSERT INTO family_invitations (parent_user_id, code_hash, expires_at) VALUES (?, ?, ?)",
+        (session["user_id"], invitation_digest(code), expires.isoformat()),
+    )
+    database.commit()
+    return jsonify({"code": code, "expires_at": expires.isoformat()}), 201
+
+
+@app.route("/api/family/invitations/<int:invitation_id>", methods=["DELETE"])
+@login_required
+def revoke_family_invitation(invitation_id):
+    database = get_db()
+    cursor = database.execute(
+        "UPDATE family_invitations SET revoked_at = ? WHERE id = ? AND parent_user_id = ? AND redeemed_at IS NULL AND revoked_at IS NULL",
+        (datetime.now(timezone.utc).isoformat(), invitation_id, session["user_id"]),
+    )
+    database.commit()
+    if cursor.rowcount == 0:
+        return jsonify({"error": "Invitation not found."}), 404
+    return jsonify({"message": "Invitation revoked."}), 200
+
+
+def redeem_invitation(database, user_id, code):
+    invitation = database.execute(
+        """SELECT * FROM family_invitations WHERE code_hash = ?
+           AND redeemed_at IS NULL AND revoked_at IS NULL""",
+        (invitation_digest(code),),
+    ).fetchone()
+    if not invitation:
+        return None, "Invalid, redeemed, or revoked invitation code."
+    try:
+        expires_at = datetime.fromisoformat(invitation["expires_at"])
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None, "Invalid invitation expiration."
+    if datetime.now(timezone.utc) >= expires_at:
+        return None, "This invitation has expired."
+    if invitation["parent_user_id"] == user_id:
+        return None, "You cannot join your own family."
+    parent = database.execute("SELECT role FROM users WHERE id = ?", (invitation["parent_user_id"],)).fetchone()
+    user = database.execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not parent or parent["role"] != "parent":
+        return None, "This invitation is no longer valid."
+    if not user or user["role"] != "standard":
+        return None, "Only standard accounts can join a family."
+    try:
+        database.execute("UPDATE users SET role = 'child' WHERE id = ? AND role = 'standard'", (user_id,))
+        database.execute(
+            "INSERT INTO family_permissions (parent_user_id, child_user_id) VALUES (?, ?)",
+            (invitation["parent_user_id"], user_id),
+        )
+        database.execute(
+            "UPDATE family_invitations SET redeemed_at = ?, redeemed_by_user_id = ? WHERE id = ? AND redeemed_at IS NULL",
+            (datetime.now(timezone.utc).isoformat(), user_id, invitation["id"]),
+        )
+    except sqlite3.IntegrityError:
+        raise ValueError("This account is already linked to a family.")
+    return invitation, None
+
+
+@app.route("/api/family/join", methods=["POST"])
+@login_required
+def join_family():
+    payload = request.get_json(silent=True) or {}
+    code = payload.get("code")
+    if not isinstance(code, str) or not code.strip():
+        return jsonify({"error": "Invitation code is required."}), 400
+    now = datetime.now(timezone.utc).timestamp()
+    attempts = [stamp for stamp in session.get("family_join_attempts", []) if now - stamp < 3600]
+    if len(attempts) >= 10:
+        return jsonify({"error": "Too many invitation attempts. Try again later."}), 429
+    attempts.append(now)
+    session["family_join_attempts"] = attempts
+    database = get_db()
+    try:
+        with database:
+            _, error = redeem_invitation(database, session["user_id"], code)
+            if error:
+                return jsonify({"error": error}), 400
+    except ValueError as error:
+        database.rollback()
+        return jsonify({"error": str(error)}), 400
+    return jsonify({"message": "You joined the family."}), 200
+
+
+@app.route("/api/family/unlink/<int:account_id>", methods=["POST"])
+@login_required
+def unlink_family(account_id):
+    database = get_db()
+    actor = current_user_record(database)
+    relationship = database.execute(
+        """SELECT parent_user_id, child_user_id FROM family_permissions
+           WHERE (parent_user_id = ? AND child_user_id = ?) OR (parent_user_id = ? AND child_user_id = ?)""",
+        (actor["id"], account_id, account_id, actor["id"]),
+    ).fetchone()
+    if not relationship:
+        return jsonify({"error": "Family relationship not found."}), 404
+    child_id = relationship["child_user_id"]
+    with database:
+        database.execute("DELETE FROM family_permissions WHERE parent_user_id = ? AND child_user_id = ?", (relationship["parent_user_id"], child_id))
+        database.execute("UPDATE users SET role = 'standard' WHERE id = ? AND role = 'child'", (child_id,))
+    return jsonify({"message": "Family relationship ended."}), 200
 
 @app.route("/api/transactions", methods=["POST"])
-@login_required
+@financial_access(write=True)
 def create_transaction():
     data = request.get_json(silent=True)
     values, validation_error = validate_transaction_payload(data)
     if validation_error:
         return jsonify({"error": validation_error}), 400
 
-    user_id = session["user_id"]
+    user_id = g.effective_user_id
     database = get_db()
     if not account_belongs_to_user(database, values.get("account_id"), user_id):
         return jsonify({"error": "Account not found."}), 404
@@ -928,7 +1157,7 @@ def get_transactions():
     }), 200
 
 @app.route("/api/transactions/<int:transaction_id>", methods=["PUT"])
-@login_required
+@financial_access(write=True)
 def update_transaction(transaction_id):
     if transaction_id <= 0:
         return jsonify({"error": "Invalid transaction ID."}), 400
@@ -936,7 +1165,7 @@ def update_transaction(transaction_id):
     database = get_db()
     transaction = database.execute(
         "SELECT * FROM transactions WHERE id = ? AND user_id = ?",
-        (transaction_id, session["user_id"]),
+        (transaction_id, g.effective_user_id),
     ).fetchone()
     if not transaction:
         return jsonify({"error": "Transaction not found."}), 404
@@ -947,7 +1176,7 @@ def update_transaction(transaction_id):
         return jsonify({"error": validation_error}), 400
 
     account_id = values.get("account_id", transaction["account_id"])
-    if not account_belongs_to_user(database, account_id, session["user_id"]):
+    if not account_belongs_to_user(database, account_id, g.effective_user_id):
         return jsonify({"error": "Account not found."}), 404
 
     database.execute(
@@ -971,20 +1200,20 @@ def update_transaction(transaction_id):
             values.get("category", transaction["category"]),
             values.get("date", transaction["date"]),
             transaction_id,
-            session["user_id"],
+            g.effective_user_id,
         ),
     )
     database.commit()
 
     updated_transaction = database.execute(
         "SELECT * FROM transactions WHERE id = ? AND user_id = ?",
-        (transaction_id, session["user_id"]),
+        (transaction_id, g.effective_user_id),
     ).fetchone()
     return jsonify({"transaction": transaction_to_dict(updated_transaction)}), 200
 
 
 @app.route("/api/transactions/<int:transaction_id>", methods=["DELETE"])
-@login_required
+@financial_access(write=True)
 def delete_transaction(transaction_id):
     if transaction_id <= 0:
         return jsonify({"error": "Invalid transaction ID."}), 400
@@ -992,7 +1221,7 @@ def delete_transaction(transaction_id):
     database = get_db()
     cursor = database.execute(
         "DELETE FROM transactions WHERE id = ? AND user_id = ?",
-        (transaction_id, session["user_id"]),
+        (transaction_id, g.effective_user_id),
     )
     database.commit()
 
@@ -1002,14 +1231,14 @@ def delete_transaction(transaction_id):
     return jsonify({"message": "Transaction deleted successfully."}), 200
 
 @app.route("/api/savings-goals", methods=["GET"])
-@login_required
+@financial_access()
 def get_savings_goals():
-    goals = [calculate_goal_milestones(row) for row in goal_query(get_db(), session["user_id"]).fetchall()]
+    goals = [calculate_goal_milestones(row) for row in goal_query(get_db(), g.effective_user_id).fetchall()]
     return jsonify({"goals": goals}), 200
 
 
 @app.route("/api/spending/summary", methods=["GET"])
-@login_required
+@financial_access()
 def get_spending_summary():
     period = request.args.get("period", "monthly").strip().lower()
     strategy = get_tracking_strategy(period)
@@ -1022,7 +1251,7 @@ def get_spending_summary():
         """SELECT date, amount FROM transactions
            WHERE user_id = ? AND type = 'expense' AND date >= ? AND date <= ?
            ORDER BY date ASC, id ASC""",
-        (session["user_id"], start.isoformat(), end.isoformat()),
+        (g.effective_user_id, start.isoformat(), end.isoformat()),
     ).fetchall()
     amounts = [Decimal("0.00") for _ in buckets]
     for row in rows:
@@ -1046,7 +1275,7 @@ def get_spending_summary():
 
 
 @app.route("/api/savings-goals", methods=["POST"])
-@login_required
+@financial_access(write=True)
 def create_savings_goal():
     values, error = validate_goal_payload(request.get_json(silent=True))
     if error:
@@ -1055,18 +1284,18 @@ def create_savings_goal():
     cursor = database.execute(
         """INSERT INTO savings_goals (user_id, goal_name, target_amount, current_amount, target_date)
            VALUES (?, ?, ?, ?, ?)""",
-        (session["user_id"], values["goal_name"], values["target_amount"], values.get("current_amount", 0), values["target_date"]),
+        (g.effective_user_id, values["goal_name"], values["target_amount"], values.get("current_amount", 0), values["target_date"]),
     )
     database.commit()
-    row = goal_query(database, session["user_id"], cursor.lastrowid).fetchone()
+    row = goal_query(database, g.effective_user_id, cursor.lastrowid).fetchone()
     return jsonify({"goal": calculate_goal_milestones(row)}), 201
 
 
 @app.route("/api/savings-goals/<int:goal_id>", methods=["PUT"])
-@login_required
+@financial_access(write=True)
 def update_savings_goal(goal_id):
     database = get_db()
-    existing = goal_query(database, session["user_id"], goal_id).fetchone()
+    existing = goal_query(database, g.effective_user_id, goal_id).fetchone()
     if not existing:
         return jsonify({"error": "Savings goal not found."}), 404
     values, error = validate_goal_payload(request.get_json(silent=True), partial=True)
@@ -1077,18 +1306,18 @@ def update_savings_goal(goal_id):
            WHERE id = ? AND user_id = ?""",
         (values.get("goal_name", existing["goal_name"]), values.get("target_amount", existing["target_amount"]),
          values.get("current_amount", existing["current_amount"]), values.get("target_date", existing["target_date"]),
-         goal_id, session["user_id"]),
+         goal_id, g.effective_user_id),
     )
     database.commit()
-    row = goal_query(database, session["user_id"], goal_id).fetchone()
+    row = goal_query(database, g.effective_user_id, goal_id).fetchone()
     return jsonify({"goal": calculate_goal_milestones(row)}), 200
 
 
 @app.route("/api/savings-goals/<int:goal_id>", methods=["DELETE"])
-@login_required
+@financial_access(write=True)
 def delete_savings_goal(goal_id):
     database = get_db()
-    cursor = database.execute("DELETE FROM savings_goals WHERE id = ? AND user_id = ?", (goal_id, session["user_id"]))
+    cursor = database.execute("DELETE FROM savings_goals WHERE id = ? AND user_id = ?", (goal_id, g.effective_user_id))
     database.commit()
     if cursor.rowcount == 0:
         return jsonify({"error": "Savings goal not found."}), 404
@@ -1096,7 +1325,7 @@ def delete_savings_goal(goal_id):
 
 
 @app.route("/api/savings-goals/<int:goal_id>/contributions", methods=["POST"])
-@login_required
+@financial_access(write=True)
 def contribute_to_savings_goal(goal_id):
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict) or "amount" not in payload:
@@ -1108,15 +1337,15 @@ def contribute_to_savings_goal(goal_id):
     if isinstance(payload["amount"], bool) or not amount.is_finite() or amount <= 0:
         return jsonify({"error": "amount must be a positive number."}), 400
     database = get_db()
-    goal = goal_query(database, session["user_id"], goal_id).fetchone()
+    goal = goal_query(database, g.effective_user_id, goal_id).fetchone()
     if not goal:
         return jsonify({"error": "Savings goal not found."}), 404
     database.execute(
         "UPDATE savings_goals SET current_amount = current_amount + ? WHERE id = ? AND user_id = ?",
-        (float(amount), goal_id, session["user_id"]),
+        (float(amount), goal_id, g.effective_user_id),
     )
     database.commit()
-    updated = goal_query(database, session["user_id"], goal_id).fetchone()
+    updated = goal_query(database, g.effective_user_id, goal_id).fetchone()
     return jsonify({"goal": calculate_goal_milestones(updated)}), 200
 
 
@@ -1174,14 +1403,14 @@ def resolve_budget_category(database, category_name):
 
 
 @app.route("/api/budgets", methods=["GET"])
-@login_required
+@financial_access()
 def get_budgets():
-    rows = budget_query(get_db(), session["user_id"]).fetchall()
+    rows = budget_query(get_db(), g.effective_user_id).fetchall()
     return jsonify({"budgets": [budget_to_dict(row) for row in rows]}), 200
 
 
 @app.route("/api/budgets", methods=["POST"])
-@login_required
+@financial_access(write=True)
 def create_budget():
     values, validation_error = validate_budget_payload(request.get_json(silent=True))
     if validation_error:
@@ -1193,18 +1422,18 @@ def create_budget():
     cursor = database.execute(
         """INSERT INTO budgets (user_id, category_id, budget_name, amount, period, start_date)
            VALUES (?, ?, ?, ?, ?, ?)""",
-        (session["user_id"], category["id"], values["budget_name"], values["amount"], values["period"], values["start_date"]),
+        (g.effective_user_id, category["id"], values["budget_name"], values["amount"], values["period"], values["start_date"]),
     )
     database.commit()
-    row = budget_query(database, session["user_id"], cursor.lastrowid).fetchone()
+    row = budget_query(database, g.effective_user_id, cursor.lastrowid).fetchone()
     return jsonify({"budget": budget_to_dict(row)}), 201
 
 
 @app.route("/api/budgets/<int:budget_id>", methods=["PUT"])
-@login_required
+@financial_access(write=True)
 def update_budget(budget_id):
     database = get_db()
-    existing = budget_query(database, session["user_id"], budget_id).fetchone()
+    existing = budget_query(database, g.effective_user_id, budget_id).fetchone()
     if not existing:
         return jsonify({"error": "Budget not found."}), 404
     values, validation_error = validate_budget_payload(request.get_json(silent=True), partial=True)
@@ -1219,20 +1448,20 @@ def update_budget(budget_id):
            WHERE id = ? AND user_id = ?""",
         (category["id"], values.get("budget_name", existing["budget_name"]),
          values.get("amount", existing["amount"]), values.get("period", existing["period"]),
-         values.get("start_date", existing["start_date"]), budget_id, session["user_id"]),
+         values.get("start_date", existing["start_date"]), budget_id, g.effective_user_id),
     )
     database.commit()
-    row = budget_query(database, session["user_id"], budget_id).fetchone()
+    row = budget_query(database, g.effective_user_id, budget_id).fetchone()
     return jsonify({"budget": budget_to_dict(row)}), 200
 
 
 @app.route("/api/budgets/<int:budget_id>", methods=["DELETE"])
-@login_required
+@financial_access(write=True)
 def delete_budget(budget_id):
     database = get_db()
     cursor = database.execute(
         "DELETE FROM budgets WHERE id = ? AND user_id = ?",
-        (budget_id, session["user_id"]),
+        (budget_id, g.effective_user_id),
     )
     database.commit()
     if cursor.rowcount == 0:

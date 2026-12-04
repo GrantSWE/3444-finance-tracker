@@ -21,7 +21,7 @@
     </title>
 </head>
 
-<body>
+<body data-user-id="{{ session.get('user_id', '') }}">
 
     {% include "partials/_navbar.html" %}
 

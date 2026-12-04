@@ -15,22 +15,34 @@ Dashboard | Finance Tracker
     data-budgets-url="{{ url_for('get_budgets') }}"
     data-budget-summary-url="{{ url_for('get_budget_calculations') }}"
     data-spending-summary-url="{{ url_for('get_spending_summary') }}"
+    data-csrf-token="{{ csrf_token() }}"
+    data-current-role="{{ current_role }}"
     data-login-url="{{ url_for('login') }}">
 
     <div class="dashboard-title">
-        <div>
+        <div class="dashboard-heading">
             <p class="eyebrow">Welcome back, {{ session.get('username', 'there') }}</p>
             <h1>Financial Overview</h1>
         </div>
 
-        <button class="button button-primary" id="add-transaction-button" type="button">
-            Add Transaction
-        </button>
+        {% if current_role == 'parent' %}
+        <div class="dashboard-actions">
+            <label class="account-selector" for="managed-account"><span class="visually-hidden">Managed account</span><select id="managed-account"><option value="{{ session.get('user_id') }}">My Account</option></select></label>
+            <button class="button button-primary" id="add-transaction-button" type="button">Add Transaction</button>
+        </div>
+        {% elif current_role != 'child' %}
+        <button class="button button-primary" id="add-transaction-button" type="button">Add Transaction</button>
+        {% endif %}
     </div>
+
+    {% if current_role == 'child' %}
+    <div class="account-status-banner">Read-only account: your linked parent manages financial changes.</div>
+    {% endif %}
 
     <div class="dashboard-status" id="dashboard-status" role="status" aria-live="polite">
         Loading your financial activity...
     </div>
+    <div class="account-status-banner" id="managed-account-indicator" hidden></div>
 
     <div class="stats-grid" aria-label="Financial summary">
         <article class="stat-card stat-card--balance">
@@ -63,7 +75,7 @@ Dashboard | Finance Tracker
         <section class="panel" aria-labelledby="budget-heading">
             <div class="panel-header">
                 <h2 id="budget-heading">Budget Progress</h2>
-                <button class="button button-secondary" id="add-budget-button" type="button">Add Budget</button>
+                {% if current_role != 'child' %}<button class="button button-secondary" id="add-budget-button" type="button">Add Budget</button>{% endif %}
             </div>
 
             <div class="budget-list" id="budget-list">
@@ -89,7 +101,7 @@ Dashboard | Finance Tracker
     <section class="panel goals-panel" aria-labelledby="goals-heading">
         <div class="panel-header">
             <h2 id="goals-heading">Savings Goals</h2>
-            <button class="button button-secondary" id="add-goal-button" type="button">Add Goal</button>
+            {% if current_role != 'child' %}<button class="button button-secondary" id="add-goal-button" type="button">Add Goal</button>{% endif %}
         </div>
         <div class="goals-list" id="goals-list">
             <p class="goal-message" id="goal-message">Loading savings goals...</p>
@@ -103,9 +115,7 @@ Dashboard | Finance Tracker
                 <span id="transaction-count">0 transactions</span>
             </div>
 
-            <button class="button button-secondary table-add-button" type="button" data-open-transaction-form>
-                Add Transaction
-            </button>
+            {% if current_role != 'child' %}<button class="button button-secondary table-add-button" type="button" data-open-transaction-form>Add Transaction</button>{% endif %}
         </div>
 
         <div class="table-wrap">
@@ -126,9 +136,7 @@ Dashboard | Finance Tracker
             <div class="empty-state" id="transactions-empty" hidden>
                 <strong>No transactions yet</strong>
                 <p>Add your first income or expense to start building your financial overview.</p>
-                <button class="button button-primary" type="button" data-open-transaction-form>
-                    Add Your First Transaction
-                </button>
+                {% if current_role != 'child' %}<button class="button button-primary" type="button" data-open-transaction-form>Add Your First Transaction</button>{% endif %}
             </div>
         </div>
     </section>

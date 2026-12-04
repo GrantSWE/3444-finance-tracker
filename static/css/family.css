@@ -1,0 +1,8 @@
+.family-shell { width: min(900px, calc(100% - 32px)); margin: 0 auto; padding: 54px 0 40px; }
+.family-heading { margin-bottom: 24px; }.family-heading h1 { margin: 8px 0 0; font-size: clamp(2.2rem, 6vw, 4rem); letter-spacing: -0.04em; }
+.family-card { margin-top: 16px; padding: 24px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }.family-card h2 { margin-top: 0; }.family-card p { color: var(--muted); line-height: 1.6; }
+.family-card-heading { display: flex; justify-content: space-between; gap: 18px; align-items: flex-start; }.family-card hr { margin: 26px 0; border: 0; border-top: 1px solid var(--line); }
+.family-card form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }.family-card label { width: 100%; font-weight: 700; font-size: .85rem; }.family-card input { flex: 1; min-height: 44px; padding: 10px; border: 1px solid var(--line); border-radius: 7px; font: inherit; }
+.family-row { display: flex; justify-content: space-between; gap: 14px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }.family-row:last-child { border-bottom: 0; }.family-row small, .family-empty { color: var(--muted); }.family-actions { display: flex; gap: 8px; }
+.invitation-code { padding: 10px; border-radius: 6px; background: var(--wash); font-weight: 800; letter-spacing: .08em; }
+@media (max-width: 620px) { .family-card-heading, .family-row { align-items: flex-start; flex-direction: column; }.family-card .button { width: 100%; }.family-card form input { flex-basis: 100%; } }
