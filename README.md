@@ -34,28 +34,30 @@ Flask will handle the application logic and communication between the user inter
 - Weekly, bi-weekly, monthly, quarterly, and yearly views
 - Parent and child account permissions
 
-## How It Will Work
+## How It Works
 
-Users will manually enter financial information such as transactions, income, budgets, and savings goals.
+Users manually enter financial information such as transactions, income, budgets, and savings goals through an interactive dashboard.
 
-The **Flask backend** will process this information and store it in the **SQLite database**. Transaction data will then be used to calculate and display information such as:
+The **Flask backend** processes this information and stores it in the **SQLite database**. JavaScript communicates with the backend to update the dashboard without requiring a page refresh. Financial data is used to calculate and display information such as:
 
-- Total income and expenses
-- Net profit
-- Budget progress
-- Savings progress
+- Total income, expenses, and current balance
+- Savings rate
+- Budget progress based on recorded expenses
+- Savings goal progress and milestones
 - Recent transactions
-- Spending summaries and visualizations
+- Spending visualizations across weekly, biweekly, monthly, quarterly, and yearly periods
 
-Parent accounts will have management access to linked child accounts, while child accounts will have more limited, view-focused permissions.
+Parent accounts will have management access to linked child accounts, while child accounts will have read-only access to their own financial information. This functionality is planned for the next development phase.
 
 ## Project Status
 
 **Active Development**
 
-The core Flask project structure has been established, and the public homepage, shared layouts, partials, and styling have been implemented. The project repository is now set up for group development.
+The core application is functional, including user registration, login, session authentication, transaction management, and an interactive financial dashboard. SQLite automatically initializes the database and applies schema migrations while preserving existing user data. Password recovery has been implemented, with live email delivery still requiring verification.
 
-Current development is focused on building the authentication system, including login and registration, followed by the SQLite database and dashboard functionality.
+Budget management, savings goals, contributions, milestone tracking, and spending visualizations are now implemented. Users can select five spending periods through the dashboard, with reporting calculations handled by the Strategy design pattern.
+
+The remaining major feature is parent and child account management, followed by final testing, security review, documentation, and visual improvements.
 
 ## Password Recovery Configuration
 
