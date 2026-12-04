@@ -162,6 +162,7 @@
 
 .budget-row { padding-bottom: 18px; border-bottom: 1px solid var(--line); }
 .budget-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.budget-row .progress-track span { background: var(--green); }
 .budget-row--over .progress-track span { background: var(--red); }
 .budget-label > div { min-width: 0; }
 .budget-label strong { display: block; }
