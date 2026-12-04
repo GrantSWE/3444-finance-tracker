@@ -1,6 +1,6 @@
 # Financial Tracker
 
-A web based personal finance application being developed for **CSCE 3444 – Software Engineering** by **The Regal Eagles**.
+A web-based personal finance application developed for **CSCE 3444 – Software Engineering** by **The Regal Eagles**.
 
 ## Team
 
@@ -10,54 +10,66 @@ A web based personal finance application being developed for **CSCE 3444 – Sof
 
 ## Overview
 
-Financial Tracker is designed to help users keep track of their spending, budgets, income, and savings in one place. Users will be able to enter transactions manually and view their financial activity through a simple dashboard.
+Financial Tracker is designed to help users keep track of their spending, budgets, income, and savings in one place. Users can manually enter transactions, manage budgets, establish savings goals, and view their financial activity through an interactive dashboard.
+
+The application also supports family account management, allowing parents to manage the finances of linked child accounts while providing children with read-only access to their own financial information.
 
 ## Tech Stack
 
-- **Frontend:** HTML, CSS
+- **Frontend:** HTML, CSS, JavaScript, Jinja
 - **Backend:** Python, Flask
 - **Database:** SQLite
+- **Design Pattern:** Strategy
 
-Flask will handle the application logic and communication between the user interface and database. SQLite will store account information, transactions, budgets, savings goals, and other application data.
+Flask handles application logic, authentication, authorization, and communication between the user interface and database. SQLite stores account information, transactions, budgets, savings goals, family relationships, and other application data.
 
-## Planned Features
+## Features
 
-- User registration and login
+- User registration, login, and logout
+- Session-based authentication and password hashing
 - Password recovery
 - Add, edit, and remove transactions
 - Custom spending categories
-- Budget creation and progress tracking
-- Income and savings tracking
-- Savings goals
-- Financial dashboard
-- Spending visualizations
-- Weekly, bi-weekly, monthly, quarterly, and yearly views
+- Budget creation and automatic progress tracking
+- Income, expenses, balance, and savings tracking
+- Savings goals, contributions, and completion milestones
+- Interactive financial dashboard
+- Dynamic spending visualizations
+- Weekly, biweekly, monthly, quarterly, and yearly spending views
+- Strategy design pattern for spending period calculations
 - Parent and child account permissions
+- Family account linking through secure invitation codes
+- Parent dashboard account switching
+- Read-only child dashboards
+- Automatic SQLite database initialization and migrations
 
 ## How It Works
 
 Users manually enter financial information such as transactions, income, budgets, and savings goals through an interactive dashboard.
 
-The **Flask backend** processes this information and stores it in the **SQLite database**. JavaScript communicates with the backend to update the dashboard without requiring a page refresh. Financial data is used to calculate and display information such as:
+The **Flask backend** processes this information and stores it in the **SQLite database**. JavaScript communicates with the backend through API requests to update the dashboard without requiring a page refresh. Financial data is used to calculate and display information such as:
 
 - Total income, expenses, and current balance
 - Savings rate
 - Budget progress based on recorded expenses
 - Savings goal progress and milestones
+- Recommended monthly savings contributions
 - Recent transactions
 - Spending visualizations across weekly, biweekly, monthly, quarterly, and yearly periods
 
-Parent accounts will have management access to linked child accounts, while child accounts will have read-only access to their own financial information. This functionality is planned for the next development phase.
+Users can also enable family management to link child accounts. Parents can switch between their own dashboard and the dashboards of their linked children, while children have read-only access to their own financial information.
+
+Financial records remain separate for each account, and access is controlled through backend authorization checks.
 
 ## Project Status
 
-**Active Development**
+**Active Development – Final Testing and Refinement**
 
-The core application is functional, including user registration, login, session authentication, transaction management, and an interactive financial dashboard. SQLite automatically initializes the database and applies schema migrations while preserving existing user data. Password recovery has been implemented, with live email delivery still requiring verification.
+All ten original functional requirements have been implemented, including authentication, transaction management, budgets, savings goals, financial visualizations, spending period selection, and parent and child account management.
 
-Budget management, savings goals, contributions, milestone tracking, and spending visualizations are now implemented. Users can select five spending periods through the dashboard, with reporting calculations handled by the Strategy design pattern.
+The application supports automatic database migrations, centralized authorization, account isolation, and CSRF protection for state-changing requests.
 
-The remaining major feature is parent and child account management, followed by final testing, security review, documentation, and visual improvements.
+Development is now focused on final regression testing, security verification, bug fixes, user interface improvements, and documentation. Live password recovery email delivery still requires verification.
 
 ## Password Recovery Configuration
 
@@ -86,11 +98,19 @@ Do not commit real passwords or a production `SECRET_KEY`.
 
 ## Tests
 
-Run all token, password-recovery, authentication, dashboard, and transaction regression tests with:
+Run the automated test suite, including token, password recovery, authentication, dashboard, transaction, spending strategy, family management, and authorization tests with:
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+Family management and permission tests can also be run independently:
+
+```powershell
+python -m unittest discover -s tests -p "test_family.py" -v
+```
+
+Full password recovery regression testing remains pending due to a Python environment compatibility issue involving Werkzeug and `hashlib.scrypt`.
 
 ## Spending Tracking Strategies
 
@@ -98,4 +118,41 @@ The spending summary uses the Strategy pattern in `strategies/tracking_periods.p
 
 ## Family Accounts
 
-Standard users can enable Family Management to become parents and generate 24-hour invitation codes. A new or existing standard account can redeem a code to become a linked child; the child keeps its own credentials and financial records but has read-only financial access. Parents can select linked children from the dashboard, manage authorized financial records, and unlink relationships. Children can leave a family and regain standard-user controls. Family permissions are checked on every financial API request using current database roles and relationships, and state-changing requests require CSRF validation.
+Financial Tracker supports three user-facing account types:
+
+| Account Type | Permissions |
+|---|---|
+| Standard | Full management access to their own financial information. |
+| Parent | Full management access to their own finances and those of linked child accounts. |
+| Child | Read-only access to their own financial information. |
+
+### Creating a Family
+
+1. Navigate to the Family Management page.
+2. Select Enable Family Management to become a parent.
+3. Generate an invitation code using the Invite Child button.
+4. Share the invitation code with the intended child account.
+
+Invitation codes are single-use, expire after 24 hours, and can be revoked before redemption.
+
+### Joining a Family
+
+New users can enter an invitation code during registration to create a linked child account. Existing standard users can enter an invitation code through the Family Management page.
+
+Child accounts retain their own login credentials and financial records, but financial management permissions become read-only.
+
+### Managing Child Accounts
+
+Parents can switch between their own account and linked child accounts using the dashboard account selector. Parents can manage a linked child's transactions, budgets, savings goals, and contributions without combining financial records between accounts.
+
+A parent can manage multiple children, while each child can have one linked parent.
+
+### Unlinking Accounts
+
+Either the parent or child can terminate the family relationship. Once unlinked, the parent immediately loses access to the child's financial information, and the child regains standard-user permissions.
+
+Existing financial records and account credentials are preserved.
+
+### Permission Enforcement
+
+Family permissions are checked on every financial API request using current database roles and relationships. Unauthorized access and financial modifications are rejected by the backend, and state-changing requests require CSRF validation.
